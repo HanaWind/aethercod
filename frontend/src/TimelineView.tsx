@@ -1,7 +1,7 @@
 import { formatWorldDate } from "./worldDate";
 import Dropdown from "./Dropdown";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarDays, ExternalLink, Filter, Network, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, ExternalLink, Filter, Network, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { EntitySummary, EntityType, TimelineEntry } from "./api";
@@ -27,6 +27,8 @@ export default function TimelineView({
   mode,
   onModeChange,
   motionEnabled,
+  sidebarOpen,
+  onToggleSidebar,
   onSelect,
   onRelatedGraph,
 }: {
@@ -39,11 +41,14 @@ export default function TimelineView({
   mode: TimelineMode;
   onModeChange: (mode: TimelineMode) => void;
   motionEnabled: boolean;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onSelect: (entityId: string) => void;
   onRelatedGraph: (entityId: string) => void;
 }) {
   const [typeId, setTypeId] = useState("");
   const page = useRef<HTMLDivElement>(null);
+  const startInput = useRef<HTMLInputElement>(null);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [scatter, setScatter] = useState<{ selection: YearWindow | null; viewport: YearWindow | null }>({
@@ -51,7 +56,7 @@ export default function TimelineView({
     viewport: null,
   });
   const [selectedEvent, setSelectedEvent] = useState<TimelineEntry | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entityId: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; event: TimelineEntry } | null>(null);
   const startYear = parseTimelineYear(start);
   const endYear = parseTimelineYear(end);
   const invalidStart = Number.isNaN(startYear);
@@ -102,69 +107,77 @@ export default function TimelineView({
     const dismiss = () => setContextMenu(null);
     window.addEventListener("pointerdown", dismiss);
     window.addEventListener("blur", dismiss);
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    window.addEventListener("keydown", dismissOnEscape);
     return () => {
       window.removeEventListener("pointerdown", dismiss);
       window.removeEventListener("blur", dismiss);
+      window.removeEventListener("keydown", dismissOnEscape);
     };
   }, [contextMenu]);
 
   return (
     <div className="timeline-page" ref={page}>
-      <header className="view-header timeline-view-header">
-        <div>
-          <span className="section-kicker">{era}{translate(language, "纪年")}</span>
-          <h1>{translate(language, "时间线")}</h1>
+      <header className="timeline-view-header">
+        <div className="timeline-heading">
+          <button type="button" className="icon-button"
+            title={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
+            aria-label={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
+            aria-expanded={sidebarOpen}
+            onClick={onToggleSidebar}>
+            {sidebarOpen ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+          </button>
+          <h1>{t("时间线")}</h1>
+          {era.trim() && <span className="timeline-era-chip liquid-glass" title={era}>{era}</span>}
         </div>
         <div className="timeline-header-actions">
-          <TimelineModeControl mode={mode} onChange={onModeChange} language={language} label={t("时间线展示方案")} />
-          <div className="view-filter">
-          <Filter size={14} />
-          <Dropdown
-            label={language === "en" ? "Filter timeline by type" : "筛选时间线类型"}
-            value={typeId}
-            onChange={setTypeId}
-            options={[
-              { value: "", label: translate(language, "全部类型") },
-              ...types.map((type) => ({ value: type.id, label: displayTypeName(language, type) })),
-            ]}
-          />
+          <div className="timeline-year-filters liquid-glass" role="group" aria-label={t("年份筛选")}
+            data-invalid={Boolean(yearFilterError)}>
+            <input
+              ref={startInput}
+              value={start}
+              placeholder={t("起始年份")}
+              aria-label={t("起始年份")}
+              onChange={(event) => setStart(event.target.value)}
+              aria-invalid={invalidStart || reversed}
+              aria-describedby={yearFilterError ? "timeline-year-error" : undefined}
+            />
+            <span className="timeline-year-separator" aria-hidden="true">—</span>
+            <input
+              value={end}
+              placeholder={t("终止年份")}
+              aria-label={t("终止年份")}
+              onChange={(event) => setEnd(event.target.value)}
+              aria-invalid={invalidEnd || reversed}
+              aria-describedby={yearFilterError ? "timeline-year-error" : undefined}
+            />
+            <button type="button" className="icon-button timeline-year-clear" title={t("清空年份筛选")}
+              aria-label={t("清空年份筛选")} disabled={!start && !end}
+              onClick={() => {
+                setStart("");
+                setEnd("");
+                startInput.current?.focus();
+              }}>
+              <X size={14} aria-hidden="true" />
+            </button>
           </div>
+          <div className="view-filter timeline-type-filter liquid-glass">
+            <Filter size={14} aria-hidden="true" />
+            <Dropdown
+              label={language === "en" ? "Filter timeline by type" : "筛选时间线类型"}
+              value={typeId}
+              onChange={setTypeId}
+              options={[{ value: "", label: t("全部类型") }, ...types.map((type) => ({
+                value: type.id, label: displayTypeName(language, type),
+              }))]}
+            />
+          </div>
+          <TimelineModeControl mode={mode} onChange={onModeChange} language={language} label={t("时间线展示方案")} />
         </div>
       </header>
-      <div className="timeline-year-filters" role="group" aria-label={translate(language, "年份筛选")}>
-        <label>
-              {translate(language, "起始年份")}
-          <input
-            value={start}
-            onChange={(event) => setStart(event.target.value)}
-            aria-invalid={invalidStart || reversed}
-            aria-describedby={yearFilterError ? "timeline-year-error" : undefined}
-          />
-        </label>
-        <label>
-              {translate(language, "终止年份")}
-          <input
-            value={end}
-            onChange={(event) => setEnd(event.target.value)}
-            aria-invalid={invalidEnd || reversed}
-            aria-describedby={yearFilterError ? "timeline-year-error" : undefined}
-          />
-        </label>
-        <button
-          type="button"
-          className="icon-button"
-              title={translate(language, "清空年份筛选")}
-              aria-label={translate(language, "清空年份筛选")}
-          disabled={!start && !end}
-          onClick={() => {
-            setStart("");
-            setEnd("");
-          }}
-        >
-          <X size={15} />
-        </button>
-        {yearFilterError && <span id="timeline-year-error" role="status">{translate(language, yearFilterError)}</span>}
-      </div>
+      {yearFilterError && <div id="timeline-year-error" role="status">{t(yearFilterError)}</div>}
       <AnimatePresence mode="wait" initial={false}>
         <motion.div className="timeline-view-panel" key={mode}
           initial={motionEnabled ? { opacity: 0 } : false} animate={{ opacity: 1 }}
@@ -193,24 +206,44 @@ export default function TimelineView({
                   }
 
                   const color = colors.get(event.entity_id) ?? "var(--accent)";
-                  const card = (
+                  const dateLabel = mode === "list" ? formatWorldDate(event, era, language) : "";
+                  const openContextMenu = (pointer: React.MouseEvent<HTMLElement>) => {
+                    pointer.preventDefault();
+                    const bounds = pointer.currentTarget.getBoundingClientRect();
+                    const keyboard = pointer.button === 0 && pointer.detail === 0;
+                    setContextMenu({
+                      x: Math.max(8, Math.min(keyboard ? bounds.left : pointer.clientX, window.innerWidth - 210)),
+                      y: Math.max(8, Math.min(keyboard ? bounds.bottom : pointer.clientY, window.innerHeight - 92)),
+                      event,
+                    });
+                  };
+                  const card = mode === "list" ? (
+                    <button type="button" className="timeline-card-list liquid-glass"
+                      aria-label={`${event.label || event.date_kind} · ${dateLabel} · ${event.name}`}
+                      style={{ "--liquid-tint": color } as CSSProperties}
+                      onClick={() => onSelect(event.entity_id)}
+                      onContextMenu={openContextMenu}>
+                      <span className="timeline-list-copy">
+                        <strong>{event.label || event.date_kind}</strong>
+                        {event.description?.trim() && <span>{event.description}</span>}
+                      </span>
+                      <span className="timeline-entry-chip timeline-list-entity" title={event.name}>
+                        <span aria-hidden="true" />
+                        {event.name} · {names.get(event.type_id) ?? t("词条")}
+                        <ChevronRight className="timeline-entry-arrow" size={13} aria-hidden="true" />
+                      </span>
+                    </button>
+                  ) : (
                     <TimelineEventCard event={event} mode={mode} era={era} language={language}
-                      typeName={names.get(event.type_id) ?? t("词条")}
                       color={color} motionEnabled={motionEnabled}
                       onDetails={() => setSelectedEvent(event)} onEntry={() => onSelect(event.entity_id)}
-                      onContextMenu={(pointer) => {
-                        pointer.preventDefault();
-                        setContextMenu({
-                          x: Math.max(8, Math.min(pointer.clientX, window.innerWidth - 210)),
-                          y: Math.max(8, Math.min(pointer.clientY, window.innerHeight - 80)),
-                          entityId: event.entity_id,
-                        });
-                      }} />
+                      onContextMenu={openContextMenu} />
                   );
 
                   return (
                     <motion.div
                       className={mode === "list" ? "timeline-motion-row" : "timeline-row-" + mode}
+                      style={mode === "list" ? { "--timeline-color": color } as CSSProperties : undefined}
                       data-side={mode === "axis" ? (index % 2 ? "right" : "left") : undefined}
                       key={event.id}
                       layout={motionEnabled ? "position" : false}
@@ -220,8 +253,10 @@ export default function TimelineView({
                       transition={animation}
                     >
                       {mode === "list" && (
-                        <span className="timeline-card-node" aria-hidden="true"
-                          style={{ "--timeline-color": color } as CSSProperties} />
+                        <>
+                          <span className="timeline-list-date">{dateLabel}</span>
+                          <span className="timeline-card-node" aria-hidden="true" />
+                        </>
                       )}
                       {mode === "axis" && (
                         <>
@@ -269,10 +304,19 @@ export default function TimelineView({
             onPointerDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
           >
+            {mode === "list" && (
+              <button role="menuitem" autoFocus onClick={() => {
+                setSelectedEvent(contextMenu.event);
+                setContextMenu(null);
+              }}>
+                <CalendarDays size={14} />
+                {t("事件详情")}
+              </button>
+            )}
             <button
               role="menuitem"
               onClick={() => {
-                const { entityId } = contextMenu;
+                const entityId = contextMenu.event.entity_id;
                 setContextMenu(null);
                 onRelatedGraph(entityId);
               }}

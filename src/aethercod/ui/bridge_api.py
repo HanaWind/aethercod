@@ -438,7 +438,10 @@ class BridgeAPI:
         selected_path = str(path or "").strip() or self._choose_path()
         if not selected_path:
             return self.get_state()
-        new_conn = connect(Path(selected_path).expanduser(), check_same_thread=False)
+        project_path = Path(selected_path).expanduser()
+        if not project_path.is_file():
+            raise FileNotFoundError(f"资料库文件不存在：{project_path}")
+        new_conn = connect(project_path, check_same_thread=False)
         try:
             self._replace_project(new_conn, selected_path)
         except Exception:

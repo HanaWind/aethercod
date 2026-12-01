@@ -1,5 +1,5 @@
 import { ActionDialogProvider, useActionDialog } from "./ActionDialog";
-import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion, useIsPresent, useReducedMotion } from "framer-motion";
 import {
   BookOpen,
   CalendarDays,
@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   desktopApi,
@@ -48,6 +48,7 @@ import {
   type FieldDefinition,
   type GraphData,
   type HistoryEntry,
+  type Project,
   type ProjectState,
   type TimelineEntry,
 } from "./api";
@@ -77,6 +78,32 @@ const TYPE_ICONS: Record<string, typeof UserRound> = {
   species: UserRound,
   concept: Sparkles,
 };
+
+const emptyDate = { label: "", year: "", date_value: null as string | null, precision: "year", description: "" };
+
+type RecentLibrary = Pick<Project, "path" | "name">;
+const recentLibrariesKey = "aethercod-recent-libraries";
+
+function readRecentLibraries(): RecentLibrary[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(recentLibrariesKey) ?? "[]");
+    if (Array.isArray(stored)) {
+      return stored.filter((item): item is RecentLibrary =>
+        typeof item?.path === "string" && Boolean(item.path.trim()) && typeof item?.name === "string",
+      ).slice(0, 3);
+    }
+  } catch {
+    // A stale or unavailable preference must not block startup.
+  }
+  return [];
+}
+
+function hasPropertyValue(value: unknown) {
+  if (typeof value === "string") return Boolean(value.trim());
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === "object") return Object.keys(value).length > 0;
+  return value !== null && value !== undefined;
+}
 
 function TypeIcon({ type, size = 15 }: { type: EntityType; size?: number }) {
   const Icon = getTypeIcon(type.icon) ?? TYPE_ICONS[type.id] ?? Sparkles;
@@ -164,6 +191,23 @@ function Workspace({
     save_mode: "realtime",
     save_interval: 1,
   });
+  const [recentLibraries, setRecentLibraries] = useState(readRecentLibraries);
+  const libraryPath = state.project?.path;
+  const libraryName = state.project?.name;
+  useEffect(() => {
+    if (!libraryPath || libraryName === undefined) return;
+    setRecentLibraries((current) => [
+      { path: libraryPath, name: libraryName },
+      ...current.filter(({ path }) => path !== libraryPath),
+    ].slice(0, 3));
+  }, [libraryPath, libraryName]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(recentLibrariesKey, JSON.stringify(recentLibraries));
+    } catch {
+      // Opening and removing recent libraries still works for this session.
+    }
+  }, [recentLibraries]);
   const [activeView, setActiveView] = useState<
     "entries" | "timeline" | "graph" | "favorites" | "settings"
   >("entries");
@@ -179,7 +223,6 @@ function Workspace({
   const [draft, setDraft] = useState<Entity | null>(null);
   const [activeTypeId, setActiveTypeId] = useState("");
   const [openTypeIds, setOpenTypeIds] = useState<Record<string, boolean>>({});
-  const [propertiesOpen, setPropertiesOpen] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [closing, setClosing] = useState(false);
   const [windowMaximized, setWindowMaximized] = useState(false);
@@ -219,7 +262,6 @@ function Workspace({
   });
   const [error, setError] = useState("");
   const [paletteNoMatch, setPaletteNoMatch] = useState(false);
-  const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
   const [globalTimeline, setGlobalTimeline] = useState<TimelineEntry[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -249,13 +291,8 @@ function Workspace({
     label: "",
     reverse_label: "",
   });
-  const [newDate, setNewDate] = useState({
-    label: "",
-    year: "",
-    date_value: null as string | null,
-    precision: "year",
-    description: "",
-  });
+  const [newDate, setNewDate] = useState(emptyDate);
+  const [showDateForm, setShowDateForm] = useState(false);
   const [revision, setRevision] = useState(0);
   const revisionRef = useRef(0);
   const projectPath = useRef<string | undefined>(undefined);
@@ -349,7 +386,6 @@ function Workspace({
     setSelectedId(id);
     setLoadingEntry(Boolean(id && !entity));
     setDraft(entity);
-    setTimeline([]);
     setHistory([]);
     setContextMenu(null);
     setPaletteOpen(false);
@@ -359,7 +395,8 @@ function Workspace({
     setRelationPreview(null);
     setShowRelationForm(false);
     setRelationValues({ target_id: "", label: "", reverse_label: "" });
-    setNewDate({ label: "", year: "", date_value: null, precision: "year", description: "" });
+    setNewDate(emptyDate);
+    setShowDateForm(false);
   }, [closeTypeCreate]);
 
   const syncState = useCallback((next: ProjectState) => {
@@ -435,13 +472,9 @@ function Workspace({
       }
       setLoadingEntry(false);
       if (!current) return;
-      const [events, versions] = await Promise.allSettled([
-        api.get_timeline(id),
-        api.get_history(id),
-      ]);
+      const versions = await api.get_history(id).catch(() => null);
       if (!isCurrent()) return;
-      if (events.status === "fulfilled") setTimeline(events.value);
-      if (versions.status === "fulfilled") setHistory(versions.value);
+      if (versions) setHistory(versions);
     } catch (reason) {
       if (!isCurrent()) return;
       setLoadingEntry(false);
@@ -592,23 +625,27 @@ function Workspace({
     if (id) await loadEntity(id, false);
   }, [loadEntity, syncState]);
 
-  const toggleReadOnly = async () => {
+  const setReadOnly = async (enabled: boolean) => {
     const api = desktopApi();
     const path = projectPath.current;
-    if (!api || !path || modeChange.current) return;
+    if (!api || !path || modeChange.current) return false;
     modeChange.current = true;
     setChangingReadOnly(true);
     try {
-      if (!state.read_only && !(await flushDraft())) return;
-      if (projectPath.current !== path || closeInProgress.current) return;
-      const next = await api.set_read_only(!state.read_only);
-      if (projectPath.current !== path || next.project?.path !== path) return;
+      if (enabled && !(await flushDraft())) return false;
+      if (projectPath.current !== path || closeInProgress.current) return false;
+      const next = await api.set_read_only(enabled);
+      if (projectPath.current !== path || next.project?.path !== path) return false;
       setShowRelationForm(false);
+      setShowDateForm(false);
+      setNewDate(emptyDate);
       setCategoryEditing(false);
       setState((current) => ({ ...current, writable: next.writable, read_only: next.read_only }));
       showStatusToast(next.read_only ? "已切换至只读模式" : "已切换至编辑模式", "success");
+      return enabled ? next.read_only : next.writable;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
     } finally {
       modeChange.current = false;
       setChangingReadOnly(false);
@@ -961,10 +998,10 @@ function Workspace({
     }
   };
 
-  const openProject = async () => {
+  const openProject = async (path?: string) => {
     if (!(await flushDraft())) return;
     try {
-      const next = await desktopApi()?.open_project();
+      const next = await desktopApi()?.open_project(path ?? "");
       if (next) {
         syncState(next);
         setError("");
@@ -973,9 +1010,6 @@ function Workspace({
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
-
-  const promptForProject = () =>
-    showStatusToast(translate(language, "请先打开或新建资料库"), "error");
 
   const switchTheme = () => {
     const shell = document.querySelector(".app-shell");
@@ -1012,10 +1046,13 @@ function Workspace({
 
   const createEntity = async (type: EntityType) => {
     const api = desktopApi();
-    if (!api || !state.writable) return;
     const path = projectPath.current;
+    if (!api || !path || modeChange.current || closeInProgress.current) return;
     const previouslySelected = selectedEntryId.current;
     try {
+      if (!state.writable && (!state.read_only || !(await setReadOnly(false)))) return;
+      if (projectPath.current !== path || closeInProgress.current ||
+          selectedEntryId.current !== previouslySelected) return;
       const entity = await api.create_entity(type.id);
       if (projectPath.current !== path) return;
       entity.name = `未命名${type.name}`;
@@ -1053,7 +1090,13 @@ function Workspace({
       precision: newDate.precision,
     };
     updateDraft((current) => ({ ...current, dates: [...current.dates, date] }));
-    setNewDate({ label: "", year: "", date_value: null, precision: "year", description: "" });
+    setNewDate(emptyDate);
+    setShowDateForm(false);
+  };
+
+  const cancelDate = () => {
+    setNewDate(emptyDate);
+    setShowDateForm(false);
   };
 
   const addRelation = async (event: React.FormEvent) => {
@@ -1186,6 +1229,11 @@ function Workspace({
   const typeById = (id: string) => state.types.find((type) => type.id === id);
   const reportError = useCallback((message: string) => setError(message), []);
   const properties = draft ? propertyLayout(draft) : null;
+  const visibleProperty = (field: FieldDefinition) => state.writable || hasPropertyValue(draft?.custom_fields[field.name]);
+  const entryProperties = properties ? [...properties.fields, ...properties.additional] : [];
+  const visibleProperties = entryProperties.filter(visibleProperty);
+  const populatedProperties = entryProperties
+    .filter((field) => hasPropertyValue(draft?.custom_fields[field.name])).length;
   const renderProperty = (field: FieldDefinition) => (
     <PropertyEditor
       key={field.id}
@@ -1210,6 +1258,15 @@ function Workspace({
       style={{ "--accent": draft?.color || "#7C3AED" } as React.CSSProperties}
       onClick={() => contextMenu && setContextMenu(null)}
     >
+      <svg className="liquid-filter-definitions" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+          <filter id="liquid-glass-refraction" x="-8%" y="-14%" width="116%" height="128%" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.018 0.029" numOctaves={1} seed={7} result="noise" />
+            <feGaussianBlur in="noise" stdDeviation={1.4} result="displacement" />
+            <feDisplacementMap in="SourceGraphic" in2="displacement" scale={7} xChannelSelector="R" yChannelSelector="G" />
+          </filter>
+        </defs>
+      </svg>
       <div className="ambient-light" aria-hidden="true">
         <i /><i /><i />
       </div>
@@ -1313,7 +1370,7 @@ function Workspace({
               className={`readonly-toggle ${state.read_only ? "active" : ""}`}
               disabled={changingReadOnly}
               title={state.read_only ? "Edit mode" : "Read-only mode"}
-              onClick={() => void toggleReadOnly()}
+              onClick={() => void setReadOnly(!state.read_only)}
             >
               <LockKeyhole size={14} />
               <span>{translate(language, state.read_only ? "只读模式" : "编辑模式")}</span>
@@ -1353,7 +1410,7 @@ function Workspace({
 
       <div className="workspace">
         <AnimatePresence initial={false}>
-          {sidebarOpen && (
+          {state.project && sidebarOpen && (
             <motion.aside
               className="sidebar"
               initial={{ width: 0 }}
@@ -1362,10 +1419,6 @@ function Workspace({
               transition={{ type: "spring", stiffness: 340, damping: 38 }}
             >
               <div className="sidebar-top">
-                {!state.project ? (
-                  <div className="sidebar-brand-empty">AETHERCOD</div>
-                ) : (
-                <>
                 <button
                   className="library-selector"
                   onClick={(event) => openContextMenu(event, "library", "")}
@@ -1378,7 +1431,7 @@ function Workspace({
                   </div>
                   <div className="library-copy">
                     <span className={`muted-label${language === "en" ? " font-bold" : ""}`}>{translate(language, "当前资料库")}</span>
-                    <strong>{state.project?.name ?? translate(language, "资料库")}</strong>
+                    <strong>{state.project.name}</strong>
                   </div>
                   <ChevronDown size={15} className="quiet-icon" />
                 </button>
@@ -1413,10 +1466,6 @@ function Workspace({
                   <button
                     className="subtle-action workspace-settings-action"
                     onClick={() => {
-                      if (!state.project) {
-                        promptForProject();
-                        return;
-                      }
                       setSettingsTypeId("");
                       setSettingsTab("library");
                       void navigateTo("settings");
@@ -1429,6 +1478,7 @@ function Workspace({
                 <nav className="workspace-nav" aria-label={translate(language, "工作区")}>
                   <button
                     className={activeView === "entries" ? "active" : ""}
+                    aria-current={activeView === "entries" ? "page" : undefined}
                     onClick={() => void navigateTo("entries")}
                   >
                     <BookOpen size={15} />
@@ -1436,21 +1486,16 @@ function Workspace({
                   </button>
                   <button
                     className={activeView === "timeline" ? "active" : ""}
-                    aria-disabled={!state.project}
-                    onClick={() =>
-                      state.project
-                        ? void navigateTo("timeline")
-                        : promptForProject()
-                    }
+                    aria-current={activeView === "timeline" ? "page" : undefined}
+                    onClick={() => void navigateTo("timeline")}
                   >
                     <CalendarDays size={15} />
                     <span className="sidebar-action-label">{translate(language, "时间线")}</span>
                   </button>
                   <button
                     className={activeView === "graph" ? "active" : ""}
-                    aria-disabled={!state.project}
+                    aria-current={activeView === "graph" ? "page" : undefined}
                     onClick={() => {
-                      if (!state.project) return promptForProject();
                       setRelatedGraphId("");
                       setGraphFilterIds([]);
                       void navigateTo("graph");
@@ -1461,19 +1506,13 @@ function Workspace({
                   </button>
                   <button
                     className={activeView === "favorites" ? "active" : ""}
-                    aria-disabled={!state.project}
-                    onClick={() =>
-                      state.project
-                        ? void navigateTo("favorites")
-                        : promptForProject()
-                    }
+                    aria-current={activeView === "favorites" ? "page" : undefined}
+                    onClick={() => void navigateTo("favorites")}
                   >
                     <Star size={15} />
                     <span className="sidebar-action-label">{translate(language, "收藏夹")}</span>
                   </button>
                 </nav>
-                </>
-                )}
               </div>
 
               {state.project && <div className="sidebar-section-heading">
@@ -1505,7 +1544,7 @@ function Workspace({
                   </button>
                 </div>
               </div>}
-              <ElasticScroll className={`type-list${state.project ? "" : " no-project"}`}>
+              <ElasticScroll className="type-list">
                 <LayoutGroup id="entity-navigation">
                   {state.types.map((type) => {
                     const entries = state.entities.filter(
@@ -1545,7 +1584,7 @@ function Workspace({
                           </button>
                           <button
                             className="add-type-entry"
-                            disabled={!state.writable}
+                            disabled={changingReadOnly || (!state.writable && !state.read_only)}
                           title={`${translate(language, "新建")}${displayTypeName(language, type)}`}
                             onClick={() => void createEntity(type)}
                           >
@@ -1672,7 +1711,7 @@ function Workspace({
         </AnimatePresence>
 
         <main className="main-panel">
-          {!(activeView === "graph" && state.project) && <div className="toolbar">
+          {state.project && activeView !== "graph" && activeView !== "timeline" && <div className="toolbar">
             <div className="breadcrumb">
               <button
                 className="icon-button"
@@ -1686,9 +1725,7 @@ function Workspace({
                 )}
               </button>
                     <span className="crumb-muted">
-                      {activeView === "timeline"
-                        ? translate(language, "时间线")
-                        : activeView === "favorites"
+                      {activeView === "favorites"
                             ? translate(language, "收藏夹")
                             : activeView === "settings"
                               ? translate(language, "资料库设置")
@@ -1812,6 +1849,8 @@ function Workspace({
               mode={timelineMode}
               onModeChange={onTimelineModeChange}
               motionEnabled={motionEnabled}
+              sidebarOpen={sidebarOpen}
+              onToggleSidebar={() => setSidebarOpen((open) => !open)}
               onSelect={selectById}
               onRelatedGraph={openRelatedGraph}
             />
@@ -1903,72 +1942,71 @@ function Workspace({
               </section>
             </ElasticScroll>
           ) : !state.project ? (
-            <section className="welcome-state">
-              <div className="welcome-glyph">
-                <Sparkles size={25} />
+            <section className="welcome-state startup-welcome">
+              <div className="startup-mark liquid-glass" aria-hidden="true">
+                <img src={brandMark} alt="" />
               </div>
               <h1>{translate(language, "打开一卷世界")}</h1>
-              <p>{language === "en" ? "Continue building your world in a local library." : "从本地资料库继续构建你的世界观。"}</p>
+              <p>{translate(language, "从本地资料库继续构建你的世界观。")}</p>
               <div className="welcome-actions">
                 <button
-                  className="primary-button"
+                  className="primary-button startup-primary liquid-glass"
                   onClick={() => void openProject()}
                 >
                   <FolderOpen size={16} />
                   {translate(language, "打开资料库")}
                 </button>
                 <button
-                  className="secondary-button"
+                  className="secondary-button startup-secondary liquid-glass"
                   onClick={() => setCreateOpen(true)}
                 >
                   <Plus size={16} />
                   {translate(language, "新建资料库")}
                 </button>
               </div>
-            </section>
-          ) : loadingEntry && !draft ? (
-            <div className="empty-view" role="status">{translate(language, "正在加载")}</div>
-          ) : selectedId && !draft ? (
-            <section className="welcome-state compact-welcome">
-              <h1>{translate(language, "无法打开此词条")}</h1>
-              <p>{translate(language, "词条可能已被删除，或暂时无法加载。")}</p>
-              <button className="secondary-button" onClick={() => void loadEntity(selectedId)}>
-                {translate(language, "重试")}
-              </button>
-            </section>
-          ) : !draft ? (
-            <section className="welcome-state compact-welcome">
-              <div className="welcome-glyph">
-                <BookOpen size={23} />
-              </div>
-              <h1>{translate(language, "选择一个词条")}</h1>
-              <p>{translate(language, "从左侧分类中打开一条设定，或创建新词条。")}</p>
+              {recentLibraries.length > 0 && (
+                <section className="startup-recents" aria-labelledby="recent-libraries-title">
+                <h2 id="recent-libraries-title">{translate(language, "最近打开")}</h2>
+                <ul className="recent-libraries">
+                  {recentLibraries.map((library) => (
+                    <li className="recent-library liquid-glass" key={library.path}>
+                      <button type="button" className="recent-open" title={library.path} onClick={() => void openProject(library.path)}>
+                        <span className="recent-badge" aria-hidden="true"><BookOpen size={17} /></span>
+                        <span className="recent-copy">
+                          <strong>{library.name}</strong>
+                          <span>{library.path.split(/[\\/]/).at(-1)}</span>
+                        </span>
+                      </button>
+                      <button type="button" className="recent-remove"
+                        aria-label={`${translate(language, "移除最近打开记录")} ${library.name}`}
+                        title={translate(language, "移除最近打开记录")}
+                        onClick={() => setRecentLibraries((current) => current.filter(({ path }) => path !== library.path))}>
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                </section>
+              )}
             </section>
           ) : (
-            <ElasticScroll key={draft.id} className="document-scroll">
-                <motion.article
-                  key={draft.id}
-                  className="document"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.18 }}
-                >
+          <div className="entry-view" key={state.project.path}>
+            <AnimatePresence initial={false} mode="wait">
+              {draft && (
+              <EntryPage key={draft.id} motionEnabled={motionEnabled}>
+                <article className={state.writable ? "document is-editing" : "document is-reading"}>
                   <div className="document-glow" />
+                  <AnimatePresence initial={false}>
                   <motion.div
                     key={state.writable ? "edit" : "read"}
                     className="document-content"
                     initial={motionEnabled ? { opacity: 0.18, y: 4 } : false}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.24, ease: "easeOut" }}
+                    transition={{ duration: motionEnabled ? 0.24 : 0, ease: "easeOut" }}
                   >
                     <div className="document-eyebrow">
                       <span
                         className="type-badge"
-                        style={{
-                          color: draft.color,
-                          background: `${draft.color}19`,
-                          borderColor: `${draft.color}42`,
-                        }}
                       >
                         <TypeIcon
                           type={
@@ -1983,7 +2021,7 @@ function Workspace({
                         />
                         {draft.type ? displayTypeName(language, draft.type) : ""}
                       </span>
-                      <span className="eyebrow-dot">·</span>
+                      {(state.writable || draft.tags.length > 0) && <span className="eyebrow-dot" aria-hidden="true">·</span>}
                       {categoryEditing && state.writable ? (
                         <input
                           className="category-input"
@@ -2012,7 +2050,7 @@ function Workspace({
                             }
                           }}
                         />
-                      ) : (
+                      ) : state.writable ? (
                         <button
                           className={`category-label ${draft.tags.length ? "" : "empty"}`}
                           title={translate(language, state.writable ? "编辑分类" : "词条分类")}
@@ -2022,10 +2060,11 @@ function Workspace({
                             setCategoryEditing(true);
                           }}
                         >
-                          {draft.tags.join(" · ") ||
-                            (state.writable ? translate(language, "添加分类") : translate(language, "尚未设置分类"))}
+                          {draft.tags.join(" · ") || translate(language, "添加分类")}
                         </button>
-                      )}
+                      ) : draft.tags.length > 0 ? (
+                        <span className="category-label">{draft.tags.join(" · ")}</span>
+                      ) : null}
                     </div>
                     <EditableText
                       key={`${draft.id}-name`}
@@ -2053,58 +2092,20 @@ function Workspace({
                       }
                     />
 
-                    <div className="doc-divider" />
-
-                    {properties && (properties.fields.length > 0 || properties.additional.length > 0) && (
+                    {visibleProperties.length > 0 && (
                       <section className="document-section properties-section">
                         <div className="section-heading">
-                          <div>
-                            <span className="section-kicker">{translate(language, "结构化资料")}</span>
-                            <h2>{translate(language, "属性")}</h2>
-                          </div>
-                          <button
-                            className="icon-button compact"
-                            title={translate(language, propertiesOpen ? "折叠属性" : "展开属性")}
-                            onClick={() => setPropertiesOpen((open) => !open)}
-                          >
-                            <ChevronDown size={15} />
-                          </button>
+                          <h2>{translate(language, "属性")}</h2>
                         </div>
-                        <AnimatePresence initial={false}>
-                          {propertiesOpen && (
-                            <motion.div
-                              className="property-grid"
-                              initial={{ height: 0, opacity: 0 }}
-                              animate={{ height: "auto", opacity: 1 }}
-                              exit={{ height: 0, opacity: 0 }}
-                              transition={{
-                                type: "spring",
-                                stiffness: 360,
-                                damping: 36,
-                              }}
-                            >
-                              {properties.fields.map(renderProperty)}
-                              {properties.additional.length > 0 && (
-                                <details className="additional-properties">
-                                  <summary>{translate(language, "其他属性")}</summary>
-                                  <div className="property-grid">
-                                    {properties.additional.map(renderProperty)}
-                                  </div>
-                                </details>
-                              )}
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
+                        <div className="property-grid properties-panel liquid-glass">
+                          {visibleProperties.map(renderProperty)}
+                        </div>
                       </section>
                     )}
 
-                    <section className="document-section prose-section">
+                    {(state.writable || draft.notes.trim()) && <section className="document-section prose-section">
                       <div className="section-heading">
-                        <div>
-                            <span className="section-kicker">{translate(language, "世界设定")}</span>
-                            <h2>{translate(language, "正文")}</h2>
-                        </div>
-                        <span className="markdown-label">MARKDOWN</span>
+                        <h2>{translate(language, "正文")}</h2>
                       </div>
                       <EditableText
                         key={`${draft.id}-notes`}
@@ -2126,28 +2127,20 @@ function Workspace({
                           if (target) await selectEntity(target);
                         }}
                       />
-                    </section>
+                    </section>}
 
                     <div className="lower-grid">
                       <section className="document-section relation-section">
                         <div className="section-heading">
-                          <div>
-                      <span className="section-kicker">{translate(language, "相互连接")}</span>
-                            <h2>
-                              {translate(language, "关联词条")} {" "}
-                              <span className="heading-count">
-                                {draft.relations?.length ?? 0}
-                              </span>
-                            </h2>
-                          </div>
-                          <button
+                          <h2>{translate(language, "关联词条")}</h2>
+                          {state.writable && <button
                             className="icon-button compact"
                             title={translate(language, "添加关联")}
-                            disabled={!state.writable}
+                            aria-expanded={showRelationForm}
                             onClick={() => setShowRelationForm((open) => !open)}
                           >
                             <Plus size={15} />
-                          </button>
+                          </button>}
                         </div>
                         <div className="relation-pills">
                           {draft.relations?.map((relation) => {
@@ -2160,7 +2153,8 @@ function Workspace({
                             return (
                               <motion.button
                                 key={relation.id}
-                                className="relation-pill"
+                                className="relation-pill liquid-glass"
+                                style={{ "--liquid-tint": target?.color ?? draft.color } as React.CSSProperties}
                                 whileHover={{ y: -1 }}
                                 onPointerEnter={(event) => {
                                   if (event.pointerType === "touch") return;
@@ -2278,23 +2272,16 @@ function Workspace({
 
                       <section className="document-section timeline-section">
                         <div className="section-heading">
-                          <div>
-                            <span className="section-kicker">
-                              纪年法 · {state.project.era_name}
-                            </span>
-                            <h2>
-                              {translate(language, "时间线")} {" "}
-                              <span className="heading-count">
-                                {draft.dates.length}
-                              </span>
-                            </h2>
-                          </div>
+                          <h2>
+                            {translate(language, "时间线")}
+                            {state.project.era_name.trim() && <span className="entry-era-label">{state.project.era_name}</span>}
+                          </h2>
                         </div>
                         <div className="timeline-list">
                           {draft.dates.map((date, index) => (
                             <div className="timeline-item timeline-editor-item" key={date.id ?? index}>
                               <span className="timeline-node" />
-                              <div className="timeline-date-edit-grid">
+                              {state.writable ? <div className="timeline-date-edit-grid">
                                 <input
                                   aria-label={translate(language, "事件名称")}
                                   value={date.label ?? ""}
@@ -2325,7 +2312,6 @@ function Workspace({
                                     }))
                                   }
                                 />
-                                {state.writable && (
                                   <button
                                     className="icon-button compact"
                                     title={translate(language, "删除时间节点")}
@@ -2340,7 +2326,6 @@ function Workspace({
                                   >
                                     <Trash2 size={13} />
                                   </button>
-                                )}
                                 <textarea
                                   className="timeline-description-input"
                                   aria-label={translate(language, "事件具体说明")}
@@ -2359,17 +2344,41 @@ function Workspace({
                                     }))
                                   }
                                 />
-                              </div>
+                              </div> : (
+                                <div className="entry-date-reading">
+                                  <span>{formatWorldDate(date, "", language)}</span>
+                                  <strong>{date.label?.trim() || translate(language, "历史节点")}</strong>
+                                  {date.description?.trim() && <p>{date.description}</p>}
+                                </div>
+                              )}
                             </div>
                           ))}
                           {!draft.dates.length && (
                             <span className="empty-inline">{translate(language, "暂无纪年节点")}</span>
                           )}
                         </div>
-                        {state.writable && (
-                          <div className="date-entry timeline-date-edit-grid">
+                        {state.writable && !showDateForm && (
+                          <button type="button" className="entry-add-date-trigger" aria-expanded={false}
+                            onClick={() => setShowDateForm(true)}>
+                            <Plus size={14} />{translate(language, "添加时间节点")}
+                          </button>
+                        )}
+                        <AnimatePresence initial={false}>
+                        {state.writable && showDateForm && (
+                          <motion.form className="date-entry timeline-date-edit-grid"
+                            initial={motionEnabled ? { height: 0, opacity: 0 } : false}
+                            animate={{ height: "auto", opacity: 1 }}
+                            exit={motionEnabled ? { height: 0, opacity: 0, pointerEvents: "none" } : { opacity: 0 }}
+                            transition={{ duration: motionEnabled ? 0.2 : 0, ease: [0.22, 1, 0.36, 1] }}
+                            onKeyDown={(event) => {
+                              if (event.key !== "Escape") return;
+                              event.stopPropagation();
+                              cancelDate();
+                            }}
+                            onSubmit={(event) => { event.preventDefault(); addDate(); }}>
                             <div className="timeline-new-date-heading">
                               <input
+                                autoFocus
                                 value={newDate.label}
                                 aria-label={translate(language, "节点名称")}
                                 onChange={(event) =>
@@ -2412,26 +2421,46 @@ function Workspace({
                               placeholder={translate(language, "事件具体说明")}
                               rows={2}
                             />
-                            <button type="button" className="timeline-add-date-button"
-                              disabled={!state.writable || !newDate.year} onClick={addDate}>
-                              <Plus size={14} />
-                              {translate(language, "添加时间节点")}
-                            </button>
-                          </div>
+                            <div className="entry-date-actions">
+                              <button type="button" className="secondary-button" onClick={cancelDate}>
+                                {translate(language, "取消")}
+                              </button>
+                              <button type="submit" className="primary-button" disabled={!newDate.year}>
+                                {translate(language, "确认添加")}
+                              </button>
+                            </div>
+                          </motion.form>
                         )}
+                        </AnimatePresence>
                       </section>
                     </div>
 
-                    <footer className="document-footer">
-                      <span>
-                        UUID <code>{formatUuid(draft.id)}</code>
-                      </span>
-                      <span>{translate(language, "创建于")} {formatDate(draft.created_at)}</span>
-                      <span>{translate(language, "更新于")} {formatDate(draft.updated_at)}</span>
-                    </footer>
                   </motion.div>
-                </motion.article>
-            </ElasticScroll>
+                  </AnimatePresence>
+                </article>
+              </EntryPage>
+              )}
+            </AnimatePresence>
+            {!draft && (loadingEntry ? (
+              <div className="entry-status empty-view" role="status">{translate(language, "正在加载")}</div>
+            ) : selectedId ? (
+              <section className="entry-status welcome-state compact-welcome">
+                <h1>{translate(language, "无法打开此词条")}</h1>
+                <p>{translate(language, "词条可能已被删除，或暂时无法加载。")}</p>
+                <button className="secondary-button" onClick={() => void loadEntity(selectedId)}>
+                  {translate(language, "重试")}
+                </button>
+              </section>
+            ) : (
+              <section className="entry-status welcome-state compact-welcome">
+                <div className="welcome-glyph">
+                  <BookOpen size={23} />
+                </div>
+                <h1>{translate(language, "选择一个词条")}</h1>
+                <p>{translate(language, "从左侧分类中打开一条设定，或创建新词条。")}</p>
+              </section>
+            ))}
+          </div>
           )}
           </motion.div>
           </AnimatePresence>
@@ -2441,9 +2470,10 @@ function Workspace({
           {inspectorOpen &&
             activeView === "entries" &&
             state.project &&
-            draft && (
+            (draft || loadingEntry) && (
               <motion.aside
                 className="inspector"
+                aria-busy={loadingEntry}
                 initial={{ width: 0 }}
                 animate={{ width: 254 }}
                 exit={{ width: 0 }}
@@ -2455,6 +2485,7 @@ function Workspace({
                     <button
                       className="icon-button compact"
                       title={translate(language, "查看当前词条及其直接关联图谱")}
+                      disabled={!draft}
                       onClick={openCurrentRelatedGraph}
                     >
                       <Network size={14} />
@@ -2468,6 +2499,7 @@ function Workspace({
                     </button>
                   </div>
                 </div>
+                {draft && <>
                 <section className="inspector-section">
                   <div className="inspector-heading">
                     <Link2 size={14} />
@@ -2549,24 +2581,6 @@ function Workspace({
                     )}
                   </AnimatePresence>
                 </section>
-                <section className="inspector-section">
-                  <div className="inspector-heading">
-                    <CalendarDays size={14} />
-                    <span>{translate(language, "纪年节点")}</span>
-                    <span className="count-badge">{timeline.length}</span>
-                  </div>
-                  {timeline.slice(0, 6).map((event) => (
-                    <div className="inspector-date" key={event.id}>
-                      <span>
-                        {formatWorldDate(event, state.project?.era_name ?? "", language)}
-                      </span>
-                      <strong>{event.label || event.date_kind}</strong>
-                    </div>
-                  ))}
-                  {!timeline.length && (
-                    <p className="inspector-empty">{translate(language, "尚无时间记录")}</p>
-                  )}
-                </section>
                 <section className="inspector-section entity-info">
                   <div className="inspector-heading">
                     <Sparkles size={14} />
@@ -2589,13 +2603,17 @@ function Workspace({
                   </div>
                   <div className="info-row">
                     <span>{translate(language, "属性数")}</span>
-                    <span>{Object.keys(draft.custom_fields).length}</span>
+                    <span>{populatedProperties}</span>
                   </div>
-                  <div className="info-row">
-                    <span>{translate(language, "关联数")}</span>
-                    <span>{draft.relations?.length ?? 0}</span>
-                  </div>
+                  <dl className="inspector-metadata">
+                    <div><dt>UUID</dt><dd><code>{formatUuid(draft.id)}</code></dd></div>
+                    <div><dt>{translate(language, "创建于")}</dt><dd>{draft.created_at
+                      ? <time dateTime={draft.created_at}>{formatTimestamp(draft.created_at)}</time> : "—"}</dd></div>
+                    <div><dt>{translate(language, "更新于")}</dt><dd>{draft.updated_at
+                      ? <time dateTime={draft.updated_at}>{formatTimestamp(draft.updated_at)}</time> : "—"}</dd></div>
+                  </dl>
                 </section>
+                </>}
                 <div className="inspector-bottom">
                   <span className="inspector-status-dot" />
                   {translate(language, "本地 SQLite 资料库")}
@@ -2663,7 +2681,7 @@ function Workspace({
                 return (
                   <>
                     <button
-                      disabled={!state.writable}
+                      disabled={changingReadOnly || (!state.writable && !state.read_only)}
                       onClick={() => void createEntity(type)}
                     >
                       <Plus size={14} />
@@ -3055,6 +3073,23 @@ type DateParts = {
   precision?: string;
 };
 
+function EntryPage({ children, motionEnabled }: { children: ReactNode; motionEnabled: boolean }) {
+  const isPresent = useIsPresent();
+
+  return (
+    <motion.div
+      className="entry-page"
+      inert={!isPresent}
+      initial={motionEnabled ? { opacity: 0, y: 6 } : false}
+      animate={{ opacity: 1, y: 0 }}
+      exit={motionEnabled ? { opacity: 0, y: -4, transition: { duration: 0.13, ease: "easeIn" } } : undefined}
+      transition={{ duration: motionEnabled ? 0.18 : 0, ease: [0.22, 1, 0.36, 1] }}
+    >
+      <ElasticScroll className="document-scroll">{children}</ElasticScroll>
+    </motion.div>
+  );
+}
+
 function readDateParts(value: DateParts | string | null | undefined): DateParts {
   const stored = typeof value === "string" ? value : value?.date_value ?? "";
   const match = stored.match(/^([+-]?\d{1,6})(?:-(\d{2})(?:-(\d{2}))?)?$/);
@@ -3253,8 +3288,24 @@ function PropertyEditor({
   onChange: (value: unknown) => void;
 }) {
   const textValue = value === null || value === undefined ? "" : String(value);
+  const label = displayFieldName(language, field);
+  const fieldType = field.field_type;
+  const entityReference = ["entity", "entity_ref", "entity_reference", "entity_refs", "entity_list", "multi_entity"].includes(fieldType);
+  const isChoice = ["choice", "select", "multiselect"].includes(fieldType);
+  const isBoolean = ["boolean", "bool"].includes(fieldType);
   let control: React.ReactNode;
-  if (["choice", "select"].includes(field.field_type)) {
+  if (disabled) {
+    const format = (item: unknown): string => {
+      if (entityReference) return entities.find((entity) => entity.id === normalizeEntryId(String(item)))?.name ?? String(item);
+      if (isBoolean) return translate(language, item ? "是" : "否");
+      if (fieldType === "date" && typeof item === "string") {
+        return formatWorldDate({ date_kind: "custom", date_value: item }, "", language);
+      }
+      if (isChoice) return String(displayFieldValue(language, field, item));
+      return typeof item === "object" ? JSON.stringify(item) : String(item);
+    };
+    control = <div className="property-reading-value">{Array.isArray(value) ? value.map(format).join(" · ") : format(value)}</div>;
+  } else if (["choice", "select"].includes(field.field_type)) {
     control = (
       <Dropdown
         label={displayFieldName(language, field)}
@@ -3330,11 +3381,12 @@ function PropertyEditor({
   } else if (field.field_type === "textarea" || field.field_type === "json") {
     control = (
       <textarea
+        aria-label={label}
         value={textValue}
         onChange={(event) => onChange(event.target.value)}
         placeholder={translate(language, "未设置")}
         disabled={disabled}
-        rows={2}
+        rows={1}
       />
     );
   } else {
@@ -3344,6 +3396,7 @@ function PropertyEditor({
       integer || field.field_type === "number" || field.field_type === "float";
     control = (
       <input
+        aria-label={label}
         type={numeric ? "number" : "text"}
         step={integer ? "1" : "any"}
         value={textValue}
@@ -3360,13 +3413,12 @@ function PropertyEditor({
     );
   }
   return (
-    <label className="property-cell">
-      <span>
-        {displayFieldName(language, field)}
-        {field.required && <i className="required-mark">*</i>}
+    <div className="property-cell">
+      <span className="property-key">
+        <span title={label}>{label}{!disabled && field.required && <i className="required-mark">*</i>}</span>
       </span>
       {control}
-    </label>
+    </div>
   );
 }
 
@@ -3410,7 +3462,7 @@ function EditableText({
         ? "summary-input"
         : "notes-editor";
   const Component = kind === "title" ? "h1" : kind === "summary" ? "p" : "div";
-  if (kind === "notes" && disabled && !value.trim()) return null;
+  if (kind !== "title" && disabled && !value.trim()) return null;
   const candidates = completion
     ? suggestions
         .filter((entity) =>
@@ -3683,18 +3735,6 @@ function normalizeEntryId(id: string) {
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
     ? value.replaceAll("-", "")
     : value;
-}
-
-function formatDate(value: string) {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat("zh-CN", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }).format(date);
 }
 
 function formatTimestamp(value: string) {

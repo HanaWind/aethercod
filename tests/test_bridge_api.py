@@ -22,6 +22,15 @@ def test_bridge_empty_state_includes_save_defaults():
     assert state["save_interval"] == 1
 
 
+def test_bridge_open_missing_library_does_not_recreate_it(tmp_path):
+    api = BridgeAPI()
+    path = tmp_path / "removed.aethercod"
+    with pytest.raises(FileNotFoundError):
+        api.open_project(str(path))
+    assert not path.exists()
+    assert api.get_state()["project"] is None
+
+
 def test_bridge_saves_favorites_and_graph_positions(tmp_path):
     api = BridgeAPI()
     api.create_project(str(tmp_path / "favorite-layout.aethercod"), "星录", "泰拉纪元")

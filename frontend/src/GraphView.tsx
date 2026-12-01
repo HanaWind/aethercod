@@ -28,7 +28,7 @@ import {
 } from "react";
 import type { EntitySummary, EntityType, GraphData, GraphNode } from "./api";
 import Dropdown from "./Dropdown";
-import { degreeById, graphDistances, HOVER_SCALE, layoutGlobalConcentric, layoutLocalSectors, layoutTypeClusters, NODE_HALF_HEIGHT, nodeRadius, separateGraphNodes } from "./graphLayout";
+import { degreeById, degreeScale, graphDistances, HOVER_SCALE, layoutGlobalConcentric, layoutLocalSectors, layoutTypeClusters, NODE_HALF_HEIGHT, nodeRadius, separateGraphNodes } from "./graphLayout";
 import { glassFade, glassSlide } from "./glassMotion";
 import { displayTypeName, translate, type Language } from "./i18n";
 
@@ -39,7 +39,9 @@ function edgeGeometry(source: GraphNode, target: GraphNode, index: number, count
   const dx = target.x - source.x;
   const dy = target.y - source.y;
   const length = Math.hypot(dx, dy) || 1;
-  const offset = (index - (count - 1) / 2) * Math.min(0.16, 0.045 + 0.012 * count);
+  const direction = source.id < target.id ? 1 : -1;
+  const offset = Math.min(0.014, length * 0.13) *
+    (count === 1 ? direction : (index - (count - 1) / 2) * direction * 1.6);
   return { controlX: (source.x + target.x) / 2 - dy / length * offset,
     controlY: (source.y + target.y) / 2 + dx / length * offset };
 }
@@ -135,18 +137,28 @@ export default function GraphView({
   const canvas = useRef<HTMLDivElement>(null);
   const lineMaskId = useId();
   const hopInputId = useId();
-  const calculatedLayout = useMemo(() => {
-    if (layoutMode === "concentric" && relatedEntityId) {
-      return layoutLocalSectors(graph.nodes, graph.edges, relatedEntityId);
-    }
-    return layoutMode === "concentric"
-      ? layoutGlobalConcentric(graph.nodes, graph.edges)
-      : layoutTypeClusters(graph.nodes, graph.edges);
-  }, [graph.nodes, graph.edges, layoutMode, relatedEntityId]);
+  const degrees = useMemo(() => degreeById(graph.nodes, graph.edges), [graph.nodes, graph.edges]);
+  // Keep the coordinate basis for stored manual positions and transitions between layouts.
   const WIDTH = Math.max(1400, Math.ceil(Math.sqrt(graph.nodes.length)) * 500);
   const HEIGHT = WIDTH;
-  const initialNodes = calculatedLayout.nodes;
-  const viewScale = Math.min(viewport.width / WIDTH, viewport.height / HEIGHT);
+  const initialNodes = useMemo(() => {
+    const result = layoutMode === "cluster"
+      ? layoutTypeClusters(graph.nodes, graph.edges, degrees)
+      : relatedEntityId
+        ? layoutLocalSectors(graph.nodes, graph.edges, relatedEntityId, degrees)
+        : layoutGlobalConcentric(graph.nodes, graph.edges, degrees);
+    if (!result.length) return result;
+    const middleX = relatedEntityId && layoutMode === "concentric" ? 0 :
+      (Math.min(...result.map(({ x }) => x)) + Math.max(...result.map(({ x }) => x))) / 2;
+    const middleY = relatedEntityId && layoutMode === "concentric" ? 0 :
+      (Math.min(...result.map(({ y }) => y)) + Math.max(...result.map(({ y }) => y))) / 2;
+    return result.map((node) => ({ ...node,
+      x: .5 + (node.x - middleX) / WIDTH,
+      y: .5 + (node.y - middleY) / HEIGHT,
+    }));
+  }, [WIDTH, HEIGHT, degrees, graph.nodes, graph.edges, layoutMode, relatedEntityId]);
+  const viewScale = Math.min(1, viewport.width / 760, viewport.height / 560,
+    viewport.height / (Math.sqrt(Math.max(1, graph.nodes.length)) * 100));
   const { zoom } = camera;
   const worldScale = viewScale * zoom;
   const nodeScale = worldScale;
@@ -188,37 +200,32 @@ export default function GraphView({
     if (!nodes.length) return { left: 0, top: 0, width: WIDTH, height: HEIGHT };
     let left = 0, top = 0, right = WIDTH, bottom = HEIGHT;
     for (const node of nodes) {
-      const radius = nodeRadius(node.name);
+      const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0);
       left = Math.min(left, node.x * WIDTH - radius - 48);
       right = Math.max(right, node.x * WIDTH + radius + 48);
       top = Math.min(top, node.y * HEIGHT - NODE_HALF_HEIGHT - 48);
       bottom = Math.max(bottom, node.y * HEIGHT + NODE_HALF_HEIGHT + 48);
     }
     return { left, top, width: right - left, height: bottom - top };
-  }, [HEIGHT, WIDTH, nodes]);
+  }, [HEIGHT, WIDTH, degrees, nodes]);
+  const edgeSlots = useMemo(() => {
+    const groups = new Map<string, GraphData["edges"]>();
+    for (const edge of graph.edges) {
+      const key = JSON.stringify([edge.source_id, edge.target_id].sort());
+      const group = groups.get(key) ?? [];
+      group.push(edge);
+      groups.set(key, group);
+    }
+    return [...groups.values()].flatMap((group) => group.map((edge, index) => ({ edge, index, count: group.length })));
+  }, [graph.edges]);
   const edges = useMemo(() => {
     const byId = new Map(nodes.map((node) => [node.id, node]));
-    return graph.edges
-      .map((edge) => ({
-        edge,
-        source: byId.get(edge.source_id),
-        target: byId.get(edge.target_id),
-      }))
-      .filter(
-        (
-          item,
-        ): item is typeof item & { source: GraphNode; target: GraphNode } =>
-          Boolean(item.source && item.target),
-      )
-      .map((item, _index, items) => {
-        const { source, target, edge } = item;
-        const siblings = items.filter((candidate) =>
-          (candidate.edge.source_id === edge.source_id && candidate.edge.target_id === edge.target_id) ||
-          (candidate.edge.source_id === edge.target_id && candidate.edge.target_id === edge.source_id),
-        );
-        return { ...item, ...edgeGeometry(source, target, siblings.indexOf(item), siblings.length) };
-      });
-  }, [graph.edges, nodes]);
+    return edgeSlots.flatMap(({ edge, index, count }) => {
+      const source = byId.get(edge.source_id);
+      const target = byId.get(edge.target_id);
+      return source && target ? [{ edge, source, target, ...edgeGeometry(source, target, index, count) }] : [];
+    });
+  }, [edgeSlots, nodes]);
   const localDistances = useMemo(
     () => relatedEntityId ? graphDistances(graph.edges, relatedEntityId) : null,
     [graph.edges, relatedEntityId],
@@ -329,7 +336,6 @@ export default function GraphView({
     () => new Map(entities.map((entity) => [entity.id, entity.color])),
     [entities],
   );
-  const degrees = useMemo(() => degreeById(graph.nodes, graph.edges), [graph.nodes, graph.edges]);
   const [hoveredNodeId, setHoveredNodeId] = useState("");
 
   useEffect(
@@ -470,7 +476,7 @@ export default function GraphView({
     if (!anchor) return;
     const ordered = [anchor, ...currentNodes.filter(({ id }) => id !== anchorId)];
     const targets = Object.fromEntries(
-      separateGraphNodes(ordered, WIDTH, HEIGHT)
+      separateGraphNodes(ordered, WIDTH, HEIGHT, degrees)
         .filter(({ id, x, y }) => id === anchorId ||
           Math.abs(x - byId.get(id)!.x) > 1e-9 || Math.abs(y - byId.get(id)!.y) > 1e-9)
         .map(({ id, x, y }) => [id, { x, y }]),
@@ -526,7 +532,7 @@ export default function GraphView({
       targets[nextId] = { x: center.x / WIDTH, y: center.y / HEIGHT };
       const visibleIds = new Set(visibleGraph.nodes.map((item) => item.id));
       const others = baseNodes.filter(({ id }) => id !== nextId && visibleIds.has(id));
-      for (const { id, x, y } of separateGraphNodes([{ ...node, ...targets[nextId] }, ...others], WIDTH, HEIGHT)) {
+      for (const { id, x, y } of separateGraphNodes([{ ...node, ...targets[nextId] }, ...others], WIDTH, HEIGHT, degrees)) {
         targets[id] = { x, y };
       }
     }
@@ -602,10 +608,11 @@ export default function GraphView({
     cameraAnimation.current?.stop();
     if (!visibleNodeIds.size || !viewScale) return;
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const node of baseNodes) {
+    for (const initial of initialNodes) {
+      const node = { ...initial, ...positions[initial.id] };
       if (!visibleNodeIds.has(node.id)) continue;
-      const radius = nodeRadius(node.name) * HOVER_SCALE + 24;
-      const halfHeight = NODE_HALF_HEIGHT * HOVER_SCALE + 24;
+      const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0) * HOVER_SCALE + 18;
+      const halfHeight = NODE_HALF_HEIGHT * HOVER_SCALE + 18;
       left = Math.min(left, node.x * WIDTH - radius);
       right = Math.max(right, node.x * WIDTH + radius);
       top = Math.min(top, node.y * HEIGHT - halfHeight);
@@ -659,7 +666,7 @@ export default function GraphView({
   const title = relatedEntityId
     ? `${centerEntity?.name ?? t("词条")} · ${t("局部图谱")}`
     : t("关系网");
-  const spotlightId = hoveredNodeId || centeredNodeId;
+  const spotlightId = (visibleNodeIds.has(hoveredNodeId) && hoveredNodeId) || centeredNodeId;
   const spotlightNeighbors = useMemo(() => {
     if (!spotlightId) return new Set<string>();
     const result = new Set([spotlightId]);
@@ -669,6 +676,11 @@ export default function GraphView({
     }
     return result;
   }, [graph.edges, spotlightId]);
+  const labelObstacles = useMemo(() => visibleGraph.nodes.map((node) => ({
+    x: node.x * WIDTH,
+    y: node.y * HEIGHT,
+    halfWidth: nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0) * HOVER_SCALE,
+  })), [WIDTH, HEIGHT, degrees, visibleGraph.nodes]);
 
   const changeFilters = (ids: string[]) => {
     resetFocus();
@@ -925,13 +937,11 @@ export default function GraphView({
                 >
                   <rect x={extent.left} y={extent.top} width={extent.width} height={extent.height} fill="white" />
                   {visibleGraph.nodes.map((node) => (
-                    <g key={node.id} transform={`translate(${node.x * WIDTH} ${node.y * HEIGHT})`}>
-                      <ellipse
-                        rx={nodeRadius(node.name) * (1 + Math.min(0.12, (degrees.get(node.id) ?? 0) * 0.018)) * nodeScale / worldScale}
-                        ry={NODE_HALF_HEIGHT * nodeScale / worldScale}
-                        fill="black"
-                      />
-                    </g>
+                    <rect key={node.id}
+                      x={node.x * WIDTH - nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0)}
+                      y={node.y * HEIGHT - NODE_HALF_HEIGHT}
+                      width={2 * nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0)}
+                      height={2 * NODE_HALF_HEIGHT} rx={12} fill="black" />
                   ))}
                 </mask>
               </defs>
@@ -939,25 +949,49 @@ export default function GraphView({
                 <AnimatePresence initial={false}>
                   {visibleGraph.edges.map((item) => {
                     const { edge, source, target } = item;
+                    const highlighted = source.id === spotlightId || target.id === spotlightId;
+                    const gradientId = `${lineMaskId}-${edge.id}`;
+                    const characters = Array.from(edge.label);
+                    const label = characters.length > 18 ? `${characters.slice(0, 17).join("")}…` : edge.label;
+                    const labelWidth = Array.from(label).reduce((width, character) => width + (/[\u0000-\u00ff]/.test(character) ? 6.8 : 11), 14);
+                    const labelX = (source.x * .25 + item.controlX * .5 + target.x * .25) * WIDTH;
+                    const labelY = (source.y * .25 + item.controlY * .5 + target.y * .25) * HEIGHT;
+                    const showLabel = label && (highlighted || (!spotlightId && (relatedEntityId || worldScale >= 1.02)));
+                    const dx = (target.x - source.x) * WIDTH;
+                    const dy = (target.y - source.y) * HEIGHT;
+                    const length = Math.hypot(dx, dy) || 1;
+                    const labelPosition = showLabel ? [0, 18, -18, 32, -32, 46, -46, 60, -60].map((offset) => ({
+                      x: labelX - dy / length * offset,
+                      y: labelY + dx / length * offset,
+                    })).find((point) => labelObstacles.every((node) =>
+                      Math.abs(point.x - node.x) >= node.halfWidth + labelWidth / 2 + 3 ||
+                      Math.abs(point.y - node.y) >= NODE_HALF_HEIGHT * HOVER_SCALE + 12,
+                    )) : undefined;
                     return (
                     <motion.g
                       key={edge.id}
-                      className="graph-edge"
+                      className={`graph-edge${highlighted ? " is-highlighted" : ""}`}
                       initial={{ opacity: 0 }}
-                      animate={{ opacity: spotlightId && edge.source_id !== spotlightId && edge.target_id !== spotlightId ? 0.12 : 1 }}
+                      animate={{ opacity: spotlightId && !highlighted ? 0.13 : 1 }}
                       exit={{ opacity: 0 }}
-                      transition={{ duration: 0.17 }}
+                      transition={{ duration: motionEnabled ? 0.17 : 0 }}
                     >
+                      {highlighted && <defs>
+                        <linearGradient id={gradientId} gradientUnits="userSpaceOnUse"
+                          x1={source.x * WIDTH} y1={source.y * HEIGHT} x2={target.x * WIDTH} y2={target.y * HEIGHT}>
+                          <stop stopColor={entityColors.get(source.id) ?? source.color} />
+                          <stop offset="100%" stopColor={entityColors.get(target.id) ?? target.color} />
+                        </linearGradient>
+                      </defs>}
                       <path
                         d={`M ${source.x * WIDTH} ${source.y * HEIGHT} Q ${item.controlX * WIDTH} ${item.controlY * HEIGHT} ${target.x * WIDTH} ${target.y * HEIGHT}`}
+                        style={highlighted ? { stroke: `url(#${gradientId})` } : undefined}
                       />
-                      <text
-                        x={(source.x * 0.25 + item.controlX * 0.5 + target.x * 0.25) * WIDTH}
-                        y={(source.y * 0.25 + item.controlY * 0.5 + target.y * 0.25) * HEIGHT - 7}
-                        className={(!relatedEntityId && zoom < 1.1 && !spotlightId) ? "is-hidden" : ""}
-                      >
-                        {edge.label}
-                      </text>
+                      {label && <g className={`graph-edge-label${labelPosition ? "" : " is-hidden"}`}
+                        transform={`translate(${labelPosition?.x ?? labelX} ${labelPosition?.y ?? labelY})`}>
+                        <rect x={-labelWidth / 2} y={-9} width={labelWidth} height={18} rx={9} />
+                        <text dominantBaseline="central">{label}</text>
+                      </g>}
                     </motion.g>
                     );
                   })}
@@ -970,11 +1004,13 @@ export default function GraphView({
               <AnimatePresence initial={false}>
                 {[...visibleGraph.nodes].sort((left, right) =>
                   Number(left.id === centeredNodeId) - Number(right.id === centeredNodeId),
-                ).map((node) => (
+                ).map((node) => {
+                const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0);
+                return (
                 <motion.button
                   key={node.id}
                   type="button"
-                  className="graph-node graph-node-glass"
+                  className={`graph-node graph-node-glass${node.id === spotlightId ? " is-spotlight" : spotlightNeighbors.has(node.id) ? " is-neighbor" : ""}`}
                   data-node-id={node.id}
                   initial={{ ...glassFade.initial, scale: 0, opacity: 0 }}
                   animate={{
@@ -991,13 +1027,13 @@ export default function GraphView({
                   }}
                   aria-label={t("{name}，单击居中，双击查看局部图谱").replace("{name}", () => node.name)}
                   aria-pressed={node.id === centeredNodeId}
+                  title={`${node.name} · ${typeNames.get(node.type_id) ?? t("词条")}`}
                   style={{
                     "--node-color": entityColors.get(node.id) ?? node.color,
                     "--graph-scale": labelScale,
-                    "--degree-scale": 1 + Math.min(0.12, (degrees.get(node.id) ?? 0) * 0.018),
-                    left: (node.x * WIDTH - viewLeft) * worldScale - nodeRadius(node.name) * (1 + Math.min(0.12, (degrees.get(node.id) ?? 0) * 0.018)) * nodeScale,
+                    left: (node.x * WIDTH - viewLeft) * worldScale - radius * nodeScale,
                     top: (node.y * HEIGHT - viewTop) * worldScale - NODE_HALF_HEIGHT * nodeScale,
-                    width: 2 * nodeRadius(node.name) * (1 + Math.min(0.12, (degrees.get(node.id) ?? 0) * 0.018)) * nodeScale,
+                    width: 2 * radius * nodeScale,
                     height: 2 * NODE_HALF_HEIGHT * nodeScale,
                   } as CSSProperties}
                   onPointerDown={(event) => {
@@ -1017,6 +1053,8 @@ export default function GraphView({
                   onClick={() => handleNodeClick(node)}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onMouseLeave={() => setHoveredNodeId("")}
+                  onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHoveredNodeId(node.id); }}
+                  onBlur={() => setHoveredNodeId((current) => current === node.id ? "" : current)}
                   onDoubleClick={() => openNode(node.id)}
                   onContextMenu={(event) => openNodeMenu(event, node)}
                   onKeyDown={(event) => {
@@ -1026,6 +1064,8 @@ export default function GraphView({
                     }
                   }}
                 >
+                  <span className="graph-node-surface" aria-hidden="true" />
+                  <span className="graph-node-star" aria-hidden="true" />
                   <span className="graph-node-copy">
                     <span className="graph-node-name">{node.name}</span>
                     <span className="graph-node-type">
@@ -1033,7 +1073,7 @@ export default function GraphView({
                     </span>
                   </span>
                 </motion.button>
-              ))}
+              ); })}
               </AnimatePresence>
           </div>
           </>
