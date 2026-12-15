@@ -44,5 +44,5 @@ def test_demo_sample_covers_all_types_dates_connected_relations_and_validation()
     api = BridgeAPI()
     state = api.open_project(str(path))
     assert state["project"]["name"] == "Aethercod 演示世界"
-    assert len(state["entities"]) == 27
+    assert len(state["entities"]) == 81
     api.close_project()

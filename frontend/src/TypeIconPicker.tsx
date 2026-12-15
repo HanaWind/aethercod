@@ -167,7 +167,7 @@ export default function TypeIconPicker({
         setPosition(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
       setPosition(null);
       root.current?.querySelector("button")?.focus();

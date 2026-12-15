@@ -1,0 +1,282 @@
+import { HOVER_SCALE, NODE_HALF_HEIGHT } from "./graphLayout";
+
+type Point = { x: number; y: number };
+type SceneNode = Point & { id: string; radius: number };
+type SceneEdge = { id: string; sourceId: string; targetId: string; index: number; count: number; labelWidth: number };
+type NodeView = SceneNode & { element: HTMLElement; mask: SVGRectElement };
+type EdgeView = SceneEdge & { element: SVGGElement; path: SVGPathElement; gradient: SVGLinearGradientElement; label: SVGGElement | null; offset?: number };
+type Move = { node: NodeView; from: Point; to: Point; bend: Point };
+
+const labelOffsets = [0, 18, -18, 32, -32, 46, -46, 60, -60];
+const easedLayout = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+
+export class GraphScene {
+  private world: HTMLDivElement | null = null;
+  private svg: SVGSVGElement | null = null;
+  private mask: SVGMaskElement | null = null;
+  private nodes = new Map<string, NodeView>();
+  private edges: EdgeView[] = [];
+  private adjacent = new Map<string, Set<EdgeView>>();
+  private dirtyEdges = new Set<EdgeView>();
+  private moves: Move[] = [];
+  private start = 0;
+  private duration = 0;
+  private curved = false;
+  private frame = 0;
+  private cameraDirty = false;
+  private labelsDirty = false;
+  private scale = 1;
+  private width = 0;
+  private height = 0;
+  private center: Point = { x: 0, y: 0 };
+  private local = false;
+  private centered = "";
+  private hovered = "";
+  private spotlight = "";
+  private dragged = "";
+
+  attach(world: HTMLDivElement, nodes: SceneNode[], edges: SceneEdge[], basis: number, local: boolean, duration: number, curved: boolean) {
+    this.cancelMotion();
+    this.world = world;
+    this.svg = world.querySelector(".graph-canvas");
+    this.mask = world.querySelector("mask");
+    this.basis = basis;
+    this.local = local;
+    const masks = new Map(Array.from(world.querySelectorAll<SVGRectElement>("[data-mask-node]"), (element) => [element.dataset.maskNode, element]));
+    const elements = new Map(Array.from(world.querySelectorAll<HTMLElement>("[data-graph-position]"), (element) => [element.dataset.graphPosition, element]));
+    const oldNodes = this.nodes;
+    this.nodes = new Map();
+    for (const target of nodes) {
+      const element = elements.get(target.id);
+      const mask = masks.get(target.id);
+      if (!element || !mask) continue;
+      const previous = oldNodes.get(target.id);
+      const node = { ...target, element, mask };
+      if (previous && this.dragged === node.id) {
+        node.x = previous.x;
+        node.y = previous.y;
+      } else if (duration && previous && (previous.x !== node.x || previous.y !== node.y)) {
+        const direction = Number.parseInt(node.id.slice(-2), 16) % 2 ? 1 : -1;
+        this.moves.push({ node, from: previous, to: target, bend: {
+          x: -(target.y - previous.y) * .28 * direction,
+          y: (target.x - previous.x) * .28 * direction,
+        } });
+        node.x = previous.x;
+        node.y = previous.y;
+        element.style.willChange = "transform";
+      }
+      this.nodes.set(node.id, node);
+    }
+    const groups = new Map(Array.from(world.querySelectorAll<SVGGElement>("[data-graph-edge]"), (element) => [element.dataset.graphEdge, element]));
+    this.edges = edges.flatMap((edge) => {
+      const element = groups.get(edge.id);
+      const path = element?.querySelector("path");
+      const gradient = element?.querySelector("linearGradient");
+      return element && path && gradient ? [{ ...edge, element, path, gradient, label: element.querySelector<SVGGElement>(".graph-edge-label") }] : [];
+    });
+    this.adjacent.clear();
+    this.dirtyEdges.clear();
+    for (const edge of this.edges) {
+      for (const id of [edge.sourceId, edge.targetId]) {
+        if (!this.adjacent.has(id)) this.adjacent.set(id, new Set());
+        this.adjacent.get(id)?.add(edge);
+      }
+    }
+    for (const node of this.nodes.values()) this.place(node, node.x, node.y);
+    if (!this.nodes.has(this.hovered)) this.hovered = "";
+    this.applySpotlight();
+    this.start = performance.now();
+    this.duration = duration;
+    this.curved = curved;
+    this.cameraDirty = true;
+    this.flush();
+  }
+
+  getPoint(id: string) { return this.nodes.get(id); }
+
+  startDrag(id: string) {
+    this.dragged = id;
+    this.nodes.get(id)?.element.style.removeProperty("will-change");
+    this.moves = this.moves.filter(({ node }) => node.id !== id);
+  }
+
+  finishDrag() {
+    if (!this.dragged) return;
+    this.dragged = "";
+    this.labelsDirty = true;
+    for (const edge of this.edges) this.dirtyEdges.add(edge);
+    this.schedule();
+  }
+
+  moveNode(point: Point) {
+    const node = this.nodes.get(this.dragged);
+    if (!node) return;
+    this.place(node, point.x, point.y);
+    this.schedule();
+  }
+
+  private place(node: NodeView, x: number, y: number) {
+    node.x = x;
+    node.y = y;
+    const left = x - node.radius;
+    const top = y - NODE_HALF_HEIGHT;
+    this.positionNode(node);
+    node.mask.setAttribute("x", String(left));
+    node.mask.setAttribute("y", String(top));
+    for (const edge of this.adjacent.get(node.id) ?? []) this.dirtyEdges.add(edge);
+  }
+
+  private positionNode(node: NodeView) {
+    const x = this.width / 2 + (node.x - this.center.x - node.radius) * this.scale;
+    const y = this.height / 2 + (node.y - this.center.y - NODE_HALF_HEIGHT) * this.scale;
+    node.element.style.transform = `translate(${x}px, ${y}px) scale(${this.scale})`;
+  }
+
+  setCamera(center: Point, scale: number, width: number, height: number) {
+    if (!scale) return;
+    if ((this.scale >= 1.02) !== (scale >= 1.02)) {
+      this.labelsDirty = true;
+      for (const edge of this.edges) this.dirtyEdges.add(edge);
+    }
+    this.center = center;
+    this.scale = scale;
+    this.width = width;
+    this.height = height;
+    this.cameraDirty = true;
+    this.schedule();
+  }
+
+  setCentered(id: string) {
+    if (this.centered === id) return;
+    this.centered = id;
+    this.applySpotlight();
+    this.schedule();
+  }
+
+  setHovered(id: string) {
+    if (this.hovered === id) return;
+    this.hovered = id;
+    this.applySpotlight();
+    this.schedule();
+  }
+
+  private applySpotlight() {
+    this.spotlight = this.hovered || (this.nodes.has(this.centered) ? this.centered : "");
+    const highlighted = this.adjacent.get(this.spotlight);
+    const neighbors = new Set([this.spotlight]);
+    for (const edge of highlighted ?? []) {
+      neighbors.add(edge.sourceId);
+      neighbors.add(edge.targetId);
+    }
+    for (const node of this.nodes.values()) {
+      node.element.classList.toggle("is-spotlight", node.id === this.spotlight);
+      node.element.classList.toggle("is-neighbor", node.id !== this.spotlight && neighbors.has(node.id));
+      node.element.classList.toggle("is-dimmed", Boolean(this.spotlight) && !neighbors.has(node.id));
+    }
+    for (const edge of this.edges) {
+      edge.element.classList.toggle("is-highlighted", Boolean(highlighted?.has(edge)));
+      edge.element.classList.toggle("is-dimmed", Boolean(this.spotlight) && !highlighted?.has(edge));
+      this.dirtyEdges.add(edge);
+    }
+    this.labelsDirty = true;
+  }
+
+  private drawEdge(edge: EdgeView, placeLabel: boolean) {
+    const source = this.nodes.get(edge.sourceId);
+    const target = this.nodes.get(edge.targetId);
+    if (!source || !target) return;
+    const dx = target.x - source.x;
+    const dy = target.y - source.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const normalX = -dy / length;
+    const normalY = dx / length;
+    const direction = source.id < target.id ? 1 : -1;
+    const offset = Math.min(.014 * this.basis, length * .13) *
+      (edge.count === 1 ? direction : (edge.index - (edge.count - 1) / 2) * direction * 1.6);
+    const controlX = (source.x + target.x) / 2 + normalX * offset;
+    const controlY = (source.y + target.y) / 2 + normalY * offset;
+    edge.path.setAttribute("d", `M ${source.x} ${source.y} Q ${controlX} ${controlY} ${target.x} ${target.y}`);
+    const highlighted = source.id === this.spotlight || target.id === this.spotlight;
+    if (highlighted) {
+      edge.gradient.setAttribute("x1", String(source.x));
+      edge.gradient.setAttribute("y1", String(source.y));
+      edge.gradient.setAttribute("x2", String(target.x));
+      edge.gradient.setAttribute("y2", String(target.y));
+    }
+    if (!edge.label) return;
+    const showLabel = highlighted || (!this.spotlight && (this.local || this.scale >= 1.02));
+    if (!showLabel) {
+      edge.label.classList.add("is-hidden");
+      return;
+    }
+    const x = (source.x + 2 * controlX + target.x) / 4;
+    const y = (source.y + 2 * controlY + target.y) / 4;
+    if (placeLabel) edge.offset = labelOffsets.find((candidate) => {
+      for (const node of this.nodes.values()) {
+        if (Math.abs(x + normalX * candidate - node.x) < node.radius * HOVER_SCALE + edge.labelWidth / 2 + 3 &&
+            Math.abs(y + normalY * candidate - node.y) < NODE_HALF_HEIGHT * HOVER_SCALE + 12) return false;
+      }
+      return true;
+    });
+    edge.label.classList.toggle("is-hidden", edge.offset === undefined);
+    const shift = edge.offset ?? 0;
+    edge.label.setAttribute("transform", `translate(${x + normalX * shift} ${y + normalY * shift})`);
+  }
+
+  private basis = 1400;
+
+  private schedule() {
+    if (!this.frame) this.frame = requestAnimationFrame(this.flush);
+  }
+
+  private flush = (now = performance.now()) => {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    if (!this.world) return;
+    if (this.cameraDirty) {
+      const width = this.width / this.scale;
+      const height = this.height / this.scale;
+      const x = this.center.x - width / 2;
+      const y = this.center.y - height / 2;
+      // Keep the SVG and its mask rasterized at viewport size even at maximum zoom.
+      if (width > 0 && height > 0) this.svg?.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
+      const margin = 24 / this.scale;
+      if (this.mask && width > 0 && height > 0) {
+        for (const [name, value] of Object.entries({ x: x - margin, y: y - margin,
+          width: width + 2 * margin, height: height + 2 * margin })) {
+          this.mask.setAttribute(name, String(value));
+          this.mask.firstElementChild?.setAttribute(name, String(value));
+        }
+      }
+      for (const node of this.nodes.values()) this.positionNode(node);
+      this.cameraDirty = false;
+    }
+    const moving = this.moves.length > 0;
+    if (moving) {
+      const progress = Math.max(0, Math.min(1, (now - this.start) / this.duration));
+      const t = this.curved ? easedLayout(progress) : 1 - (1 - progress) ** 3;
+      for (const { node, from, to, bend } of this.moves) {
+        const arc = this.curved ? t * (1 - t) : 0;
+        this.place(node, from.x + (to.x - from.x) * t + bend.x * arc, from.y + (to.y - from.y) * t + bend.y * arc);
+      }
+      if (progress === 1) this.cancelMotion();
+      else this.schedule();
+    }
+    for (const edge of this.dirtyEdges) this.drawEdge(edge, this.labelsDirty || (!this.moves.length && !this.dragged));
+    this.dirtyEdges.clear();
+    this.labelsDirty = false;
+  };
+
+  cancelMotion() {
+    for (const { node } of this.moves) node.element.style.removeProperty("will-change");
+    this.moves = [];
+  }
+
+  dispose() {
+    this.cancelMotion();
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.world = null;
+    this.svg = null;
+  }
+}

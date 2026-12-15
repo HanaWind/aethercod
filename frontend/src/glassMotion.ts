@@ -1,8 +1,20 @@
 export const glassFade = {
-  initial: { "--glass-strength": 0 },
-  animate: { "--glass-strength": 1 },
-  exit: { "--glass-strength": 0 },
+  initial: { "--lg-strength": 0 },
+  animate: { "--lg-strength": 1 },
+  exit: { "--lg-strength": 0 },
 };
+
+export const viewFadeTransition = { duration: 0.19, ease: [0.22, 1, 0.36, 1] } as const;
+
+export function menuReveal(enabled: boolean, above = false) {
+  const closed = { opacity: 0, y: above ? 5 : -5, scale: .97 };
+  return {
+    initial: enabled ? closed : (false as const),
+    animate: { opacity: 1, y: 0, scale: 1 },
+    exit: enabled ? { ...closed, transition: { duration: .12 } } : { opacity: 1 },
+    transition: enabled ? { type: "spring" as const, stiffness: 345, damping: 29 } : { duration: 0 },
+  };
+}
 
 export function glassSlide(offset: number) {
   return {
