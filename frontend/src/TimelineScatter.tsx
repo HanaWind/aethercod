@@ -1,6 +1,6 @@
 import { animate } from "framer-motion";
 import { RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { TimelineEntry } from "./api";
 import { translate, type Language } from "./i18n";
@@ -30,6 +30,13 @@ export function getTimelineDomain(events: TimelineEntry[]): YearWindow | null {
   }
   if (start === Infinity) return null;
   return start === end ? { start: start - 1, end: end + 1 } : { start, end };
+}
+
+function interpolateWindow(from: YearWindow, to: YearWindow, progress: number): YearWindow {
+  return {
+    start: from.start + (to.start - from.start) * progress,
+    end: from.end + (to.end - from.end) * progress,
+  };
 }
 
 export function constrainTimelineWindow(selection: YearWindow | null, viewport: YearWindow | null) {
@@ -101,10 +108,47 @@ export default function TimelineScatter({
   }
   if (Math.floor(viewport.end) > ticks[0]) ticks.push(Math.floor(viewport.end));
 
-  const stopZoom = () => {
+  const stopZoom = useCallback(() => {
     zoomAnimation.current?.stop();
     zoomAnimation.current = null;
     zoomTarget.current = null;
+  }, []);
+
+  const animateZoom = useCallback((
+    target: YearWindow,
+    duration: number,
+    update: (viewport: YearWindow, progress: number) => void,
+    complete: () => void,
+  ) => {
+    setTooltip(null);
+    stopZoom();
+    if (!motionEnabled) {
+      complete();
+      return;
+    }
+
+    const from = displayedViewport.current;
+    zoomTarget.current = target;
+    zoomAnimation.current = animate(0, 1, {
+      duration,
+      ease: [0.22, 1, 0.36, 1],
+      onUpdate: (progress) => update(interpolateWindow(from, target, progress), progress),
+      onComplete: () => {
+        zoomTarget.current = null;
+        zoomAnimation.current = null;
+        complete();
+      },
+    });
+  }, [motionEnabled, stopZoom]);
+
+  const resetZoom = () => {
+    animateZoom(domain, 0.32, (nextViewport, progress) => {
+      if (selection) {
+        onChange(interpolateWindow(selection, domain, progress), nextViewport);
+      } else {
+        onZoom(nextViewport);
+      }
+    }, () => onZoom(null));
   };
 
   useEffect(() => {
@@ -126,33 +170,14 @@ export default function TimelineScatter({
       const anchor = from.start + cursor * (from.end - from.start);
       const start = clamp(anchor - cursor * nextSpan, domain.start, domain.end - nextSpan);
       const target = nextSpan === fullSpan ? domain : { start, end: start + nextSpan };
-      setTooltip(null);
-      stopZoom();
-      if (!motionEnabled) {
-        onZoom(target);
-        return;
-      }
-      zoomTarget.current = target;
-      zoomAnimation.current = animate(0, 1, {
-        duration: 0.18,
-        ease: [0.22, 1, 0.36, 1],
-        onUpdate: (progress) => onZoom({
-          start: from.start + (target.start - from.start) * progress,
-          end: from.end + (target.end - from.end) * progress,
-        }),
-        onComplete: () => {
-          zoomTarget.current = null;
-          zoomAnimation.current = null;
-          onZoom(target);
-        },
-      });
+      animateZoom(target, 0.18, onZoom, () => onZoom(target));
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => {
       element.removeEventListener("wheel", wheel);
       stopZoom();
     };
-  }, [domain, motionEnabled, onZoom]);
+  }, [animateZoom, domain, onZoom, stopZoom]);
 
   useEffect(() => () => detachDrag.current?.(), []);
 
@@ -177,6 +202,7 @@ export default function TimelineScatter({
     if (!bounds?.width) return;
     const year = clamp(Math.round(viewport.start + (x - bounds.left) / bounds.width * span),
       Math.ceil(viewport.start), Math.floor(viewport.end));
+    stopZoom();
     const decade = Math.floor(year / 10) * 10;
     onChange({ start: Math.max(decade, viewport.start), end: Math.min(decade + 9, viewport.end) }, viewport);
   };
@@ -284,11 +310,7 @@ export default function TimelineScatter({
       style={{ "--timeline-lane-count": Math.max(1, lanes.length) } as CSSProperties}>
       <header className="timeline-scatter-header">
         <span>{era && <strong>{era}</strong>} {t("时间窗口")} <b>{windowText(active)}</b></span>
-        <button className="secondary-button" type="button" disabled={!selection && !zoomed} onClick={() => {
-          stopZoom();
-          setTooltip(null);
-          onZoom(null);
-        }}>
+        <button className="secondary-button" type="button" disabled={!selection && !zoomed} onClick={resetZoom}>
           <RotateCcw size={13} />{t("全部年份")}
         </button>
       </header>

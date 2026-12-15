@@ -1,10 +1,10 @@
-import { useRef, type CSSProperties, type MouseEvent } from "react";
+import { memo, useRef, type CSSProperties, type MouseEvent } from "react";
 import type { TimelineEntry } from "./api";
 import { translate, type Language } from "./i18n";
 import type { TimelineMode } from "./timelinePreferences";
 import { formatWorldDate } from "./worldDate";
 
-export default function TimelineEventCard({
+export default memo(function TimelineEventCard({
   event, mode, era, language, color, motionEnabled, onDetails, onEntry, onContextMenu,
 }: {
   event: TimelineEntry;
@@ -13,9 +13,9 @@ export default function TimelineEventCard({
   language: Language;
   color: string;
   motionEnabled: boolean;
-  onDetails: () => void;
-  onEntry: () => void;
-  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
+  onDetails: (event: TimelineEntry) => void;
+  onEntry: (id: string) => void;
+  onContextMenu: (pointer: MouseEvent<HTMLElement>, event: TimelineEntry) => void;
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const date = formatWorldDate(event, era, language);
@@ -41,7 +41,7 @@ export default function TimelineEventCard({
 
   const contents = (
     <>
-      <button type="button" className="timeline-card-details" aria-label={title + " · " + date} onClick={onDetails} />
+      <button type="button" className="timeline-card-details" aria-label={title + " · " + date} onClick={() => onDetails(event)} />
       <span className="timeline-card-date">{date}</span>
       <div className="timeline-card-copy">
         <strong>{title}</strong>
@@ -52,7 +52,7 @@ export default function TimelineEventCard({
           title={translate(language, "打开关联词条") + " · " + event.name}
           onClick={(pointer) => {
             pointer.stopPropagation();
-            onEntry();
+            onEntry(event.entity_id);
           }}>
           <span aria-hidden="true" />{event.name}
         </button>
@@ -64,7 +64,7 @@ export default function TimelineEventCard({
     <article
       className="timeline-event-card"
       style={{ "--timeline-color": color } as CSSProperties}
-      onContextMenu={onContextMenu}
+      onContextMenu={(pointer) => onContextMenu(pointer, event)}
       onMouseMove={motionEnabled ? tilt : undefined}
       onMouseLeave={resetTilt}
     >
@@ -74,4 +74,4 @@ export default function TimelineEventCard({
       </div>
     </article>
   );
-}
+});

@@ -1,0 +1,12 @@
+.weight-wave {
+  position: relative;
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.weight-wave-letter {
+  display: inline-block;
+  white-space: pre;
+}

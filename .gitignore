@@ -25,3 +25,5 @@ src/aethercod/frontend_dist/
 /samples/
 /scripts/
 /packaging/
+.playwright-cli/
+AETHERCOD_HANDOFF.md

@@ -1,5 +1,7 @@
+import { modalOpen, useModal } from "./useModal";
 import { ActionDialogProvider, useActionDialog } from "./ActionDialog";
-import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion, useIsPresent, useReducedMotion } from "framer-motion";
+import { Glass } from "glisse";
+import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion, useReducedMotion } from "framer-motion";
 import {
   BookOpen,
   CalendarDays,
@@ -16,9 +18,9 @@ import {
   History,
   Link2,
   LockKeyhole,
+  LockKeyholeOpen,
   Copy,
   Minus,
-  Moon,
   Network,
   PanelRightClose,
   PanelRightOpen,
@@ -30,14 +32,13 @@ import {
   Settings2,
   Sparkles,
   Square,
-  Sun,
   Trash2,
   UserRound,
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   desktopApi,
@@ -53,19 +54,32 @@ import {
   type TimelineEntry,
 } from "./api";
 import ColorPicker from "./ColorPicker";
-import AmbientParticles from "./AmbientParticles";
-import { glassFade, glassSlide } from "./glassMotion";
+import AmbientBackdrop from "./AmbientBackdrop";
+import { glassFade, glassSlide, menuReveal } from "./glassMotion";
 import Dropdown from "./Dropdown";
+import LiquidToggle from "./LiquidToggle";
 import { formatWorldDate } from "./worldDate";
 import GraphView from "./GraphView";
 import SettingsView from "./SettingsView";
+import LibraryGooMenu, { type LibraryAction } from "./LibraryGooMenu";
 import TimelineView from "./TimelineView";
+import ViewFade, { pageFade } from "./ViewFade";
+import WeightWave from "./WeightWave";
 import { readTimelineMode, timelineModeKey, type TimelineMode } from "./timelinePreferences";
 import ElasticScroll from "./ElasticScroll";
 import { propertyLayout } from "./propertyLayout";
 import TypeIconPicker, { getTypeIcon } from "./TypeIconPicker";
 import brandMark from "../../src/aethercod/resources/aethercod-mark.svg";
 import { displayFieldName, displayFieldValue, displayTypeName, translate, type Language } from "./i18n";
+
+const workspaceViews = [
+  { id: "entries", label: "词条", icon: BookOpen },
+  { id: "timeline", label: "时间线", icon: CalendarDays },
+  { id: "graph", label: "关系网", icon: Network },
+  { id: "favorites", label: "收藏夹", icon: Star },
+  { id: "settings", label: "设置", icon: Settings2 },
+] as const;
+type WorkspaceView = typeof workspaceViews[number]["id"];
 
 const TYPE_ICONS: Record<string, typeof UserRound> = {
   person: UserRound,
@@ -80,6 +94,12 @@ const TYPE_ICONS: Record<string, typeof UserRound> = {
 };
 
 const emptyDate = { label: "", year: "", date_value: null as string | null, precision: "year", description: "" };
+const entryAnimation = {
+  initial: { opacity: 0, y: 6 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -4 },
+  transition: { duration: 0.18 },
+};
 
 type RecentLibrary = Pick<Project, "path" | "name">;
 const recentLibrariesKey = "aethercod-recent-libraries";
@@ -114,9 +134,6 @@ function App() {
   const [language, setLanguage] = useState<Language>(() =>
     localStorage.getItem("aethercod-language") === "en" ? "en" : "zh",
   );
-  const [particlesEnabled, setParticlesEnabled] = useState(
-    () => localStorage.getItem("aethercod-particles") !== "off",
-  );
   const [transitionsEnabled, setTransitionsEnabled] = useState(
     () => localStorage.getItem("aethercod-transitions") !== "off",
   );
@@ -131,10 +148,9 @@ function App() {
 
   return (
     <MotionConfig reducedMotion={motionEnabled ? "never" : "always"}>
-      <ActionDialogProvider>
+      <ActionDialogProvider language={language}>
         <Workspace
           motionEnabled={motionEnabled}
-          particlesEnabled={particlesEnabled}
           transitionsEnabled={transitionsEnabled}
           timelineMode={timelineMode}
           onTimelineModeChange={(mode) => {
@@ -145,10 +161,6 @@ function App() {
           onLanguageChange={(next) => {
             localStorage.setItem("aethercod-language", next);
             setLanguage(next);
-          }}
-          onParticlesChange={(enabled) => {
-            localStorage.setItem("aethercod-particles", enabled ? "on" : "off");
-            setParticlesEnabled(enabled);
           }}
           onTransitionsChange={(enabled) => {
             localStorage.setItem("aethercod-transitions", enabled ? "on" : "off");
@@ -162,23 +174,19 @@ function App() {
 
 function Workspace({
   motionEnabled,
-  particlesEnabled,
   transitionsEnabled,
   timelineMode,
   onTimelineModeChange,
   language,
   onLanguageChange,
-  onParticlesChange,
   onTransitionsChange,
 }: {
   motionEnabled: boolean;
-  particlesEnabled: boolean;
   transitionsEnabled: boolean;
   timelineMode: TimelineMode;
   onTimelineModeChange: (mode: TimelineMode) => void;
   language: Language;
   onLanguageChange: (language: Language) => void;
-  onParticlesChange: (enabled: boolean) => void;
   onTransitionsChange: (enabled: boolean) => void;
 }) {
   const actionDialog = useActionDialog();
@@ -192,6 +200,7 @@ function Workspace({
     save_interval: 1,
   });
   const [recentLibraries, setRecentLibraries] = useState(readRecentLibraries);
+  const [welcomeLens, setWelcomeLens] = useState<HTMLDivElement | null>(null);
   const libraryPath = state.project?.path;
   const libraryName = state.project?.name;
   useEffect(() => {
@@ -208,9 +217,7 @@ function Workspace({
       // Opening and removing recent libraries still works for this session.
     }
   }, [recentLibraries]);
-  const [activeView, setActiveView] = useState<
-    "entries" | "timeline" | "graph" | "favorites" | "settings"
-  >("entries");
+  const [activeView, setActiveView] = useState<WorkspaceView>("entries");
   const [settingsTab, setSettingsTab] = useState<"library" | "types">(
     "library",
   );
@@ -240,7 +247,10 @@ function Workspace({
   } | null>(null);
   const [intervalSaveCycle, setIntervalSaveCycle] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [compactWindow, setCompactWindow] = useState(false);
+  const libraryTrigger = useRef<HTMLButtonElement>(null);
+  const [gooPoint, setGooPoint] = useState<{ x: number; y: number } | null>(null);
+  const closeGooMenu = useCallback(() => setGooPoint(null), []);
+  useEffect(() => { closeGooMenu(); }, [sidebarOpen, state.project?.path, closeGooMenu]);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -308,12 +318,20 @@ function Workspace({
   const onSettingsDirtyChange = useCallback((value: boolean) => {
     settingsDirty.current = value;
   }, []);
-  const paletteInput = useRef<HTMLInputElement>(null);
+  const paletteList = useRef<HTMLDivElement>(null);
+  const entryHeading = useRef<HTMLDivElement>(null);
+  const propertiesPanel = useRef<HTMLDivElement>(null);
+  const propertyPlaceholder = useRef({ heading: 0, panel: 0 });
   const statusToastTimer = useRef<number | undefined>(undefined);
+  const themeTransitionTimer = useRef<number | undefined>(undefined);
 
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
   useEffect(() => {
     localStorage.setItem("aethercod-theme", theme);
   }, [theme]);
+  useEffect(() => () => window.clearTimeout(themeTransitionTimer.current), []);
 
   useEffect(() => {
     const showStartupError = (event: Event) => {
@@ -366,9 +384,7 @@ function Workspace({
 
   useEffect(() => {
     const resize = () => {
-      const compact = window.innerWidth < 900;
-      setCompactWindow(compact);
-      if (compact) setSidebarOpen(false);
+      if (window.innerWidth < 900) setSidebarOpen(false);
     };
     resize();
     window.addEventListener("resize", resize);
@@ -381,6 +397,12 @@ function Workspace({
   }, []);
 
   const changeSelection = useCallback((id: string, entity: Entity | null = null) => {
+    // Reserve the glass card's position while the next entry loads.
+    const panelHeight = propertiesPanel.current?.offsetHeight;
+    propertyPlaceholder.current = {
+      heading: entryHeading.current?.offsetHeight ?? 0,
+      panel: panelHeight ?? 0,
+    };
     entityRequest.current += 1;
     selectedEntryId.current = id;
     setSelectedId(id);
@@ -398,6 +420,11 @@ function Workspace({
     setNewDate(emptyDate);
     setShowDateForm(false);
   }, [closeTypeCreate]);
+
+  useLayoutEffect(() => {
+    const scroll = propertiesPanel.current?.closest(".document-scroll");
+    if (scroll) scroll.scrollTop = 0;
+  }, [selectedId]);
 
   const syncState = useCallback((next: ProjectState) => {
     setState(next);
@@ -599,9 +626,7 @@ function Workspace({
   const showIssueToast = (message: string) =>
     showStatusToast(message, "error");
 
-  const navigateTo = async (
-    view: "entries" | "timeline" | "graph" | "favorites" | "settings",
-  ) => {
+  const navigateTo = async (view: WorkspaceView) => {
     setContextMenu(null);
     setActiveView(view);
     const api = desktopApi();
@@ -612,6 +637,17 @@ function Workspace({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
+  };
+
+  const openWorkspaceView = (view: WorkspaceView) => {
+    if (view === "graph") {
+      setRelatedGraphId("");
+      setGraphFilterIds([]);
+    } else if (view === "settings") {
+      setSettingsTypeId("");
+      setSettingsTab("library");
+    }
+    void navigateTo(view);
   };
 
   const refreshProject = useCallback(async () => {
@@ -903,7 +939,7 @@ function Workspace({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (closeInProgress.current || event.defaultPrevented) return;
+      if (closeInProgress.current || event.defaultPrevented || event.isComposing || modalOpen()) return;
       const usesShortcut = event.ctrlKey || event.metaKey;
       const shortcut = event.key.toLowerCase();
       if (usesShortcut && ["k", "s", "d"].includes(shortcut) && !state.project) {
@@ -924,9 +960,6 @@ function Workspace({
         event.preventDefault();
         toggleFavorite();
       } else if (event.key === "Escape") {
-        setPaletteOpen(false);
-        setCreateOpen(false);
-        closeTypeCreate();
         setContextMenu(null);
       }
     };
@@ -934,9 +967,9 @@ function Workspace({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeView, draft, manualSave, state.project, toggleFavorite]);
 
-  useEffect(() => {
-    if (paletteOpen) window.setTimeout(() => paletteInput.current?.focus(), 40);
-  }, [paletteOpen]);
+  const paletteModal = useModal<HTMLDivElement>(paletteOpen, () => setPaletteOpen(false));
+  const typeModal = useModal<HTMLFormElement>(typeCreateOpen, closeTypeCreate);
+  const projectModal = useModal<HTMLFormElement>(createOpen, () => setCreateOpen(false));
 
   const paletteItems = useMemo(() => {
     const normalized = paletteQuery.trim().toLocaleLowerCase();
@@ -947,17 +980,25 @@ function Workspace({
     );
   }, [paletteQuery, state.entities]);
 
+  const visibleItems = paletteItems.slice(0, 12);
+  const activeIndex = Math.min(paletteIndex, visibleItems.length - 1);
+  useLayoutEffect(() => {
+    if (paletteOpen && activeIndex >= 0)
+      paletteList.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, paletteOpen, paletteQuery]);
+
   const onPaletteKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setPaletteIndex((index) => Math.min(index + 1, paletteItems.length - 1));
+      if (visibleItems.length) setPaletteIndex(Math.min(activeIndex + 1, visibleItems.length - 1));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setPaletteIndex((index) => Math.max(index - 1, 0));
+      setPaletteIndex(Math.max(activeIndex - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (paletteItems[paletteIndex]) {
-        void selectEntity(paletteItems[paletteIndex]);
+      if (visibleItems[activeIndex]) {
+        void selectEntity(visibleItems[activeIndex]);
         setPaletteOpen(false);
       } else {
         setPaletteNoMatch(true);
@@ -1011,11 +1052,14 @@ function Workspace({
     }
   };
 
-  const switchTheme = () => {
+  const switchTheme = (dark: boolean) => {
+    const next = dark ? "dark" : "light";
+    if (next === theme) return;
     const shell = document.querySelector(".app-shell");
     shell?.classList.add("theme-transition");
-    setTheme((current) => (current === "light" ? "dark" : "light"));
-    window.setTimeout(() => shell?.classList.remove("theme-transition"), 340);
+    setTheme(next);
+    window.clearTimeout(themeTransitionTimer.current);
+    themeTransitionTimer.current = window.setTimeout(() => shell?.classList.remove("theme-transition"), 340);
   };
 
   const createProject = async (event: React.FormEvent) => {
@@ -1152,7 +1196,7 @@ function Workspace({
       !state.writable ||
       (await actionDialog({
         title: translate(language, "永久删除词条"),
-        message: `${translate(language, "永久删除确认前缀")}${entityName}${translate(language, "永久删除确认后缀")}`,
+        message: translate(language, "确定永久删除「{name}」及其关联数据吗？此操作无法撤销。").replace("{name}", () => entityName),
         confirmLabel: translate(language, "永久删除"),
         danger: true,
       })) === null
@@ -1183,12 +1227,12 @@ function Workspace({
 
   useEffect(() => {
     const onDeleteKey = (event: KeyboardEvent) => {
-      if (closeInProgress.current) return;
+      if (closeInProgress.current || event.defaultPrevented || event.isComposing || modalOpen()) return;
       if (event.key !== "Delete" || activeView !== "entries" || !draft) return;
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest("input, textarea, select, [contenteditable='true'], .editable-view, [role='textbox']")
+        target.closest("input, textarea, select, [contenteditable='true'], .editable-view, [role='textbox'], [role='menu'], [role='dialog'], .glass-menu")
       ) return;
       event.preventDefault();
       void deleteEntity();
@@ -1203,7 +1247,7 @@ function Workspace({
       !(await flushDraft()) ||
       (await actionDialog({
         title: translate(language, "永久删除词条"),
-        message: `${translate(language, "永久删除确认前缀")}${name}${translate(language, "永久删除确认后缀")}`,
+        message: translate(language, "确定永久删除「{name}」及其关联数据吗？此操作无法撤销。").replace("{name}", () => name),
         confirmLabel: translate(language, "永久删除"),
         danger: true,
       })) === null
@@ -1252,25 +1296,26 @@ function Workspace({
       }
     />
   );
+  const libraryActions: LibraryAction[] = [
+    { label: translate(language, "打开资料库"), icon: FolderOpen, run: () => void openProject() },
+    { label: translate(language, "新建资料库"), icon: FilePlus2, run: () => setCreateOpen(true) },
+    { label: translate(language, "资料库设置"), icon: Settings2, run: () => {
+      setSettingsTab("library");
+      setSettingsTypeId("");
+      void navigateTo("settings");
+    } },
+    { label: translate(language, "导出为 JSON"), icon: Save, run: () => void exportJson() },
+    { label: translate(language, "导入 JSON"), icon: FolderOpen, disabled: !state.writable, run: () => void importJson() },
+  ];
   return (
     <div
       className={`app-shell theme-${theme}${motionEnabled ? "" : " motion-disabled"}${windowMaximized ? " window-maximized" : ""}`}
+      data-theme={theme}
+      data-workspace={Boolean(state.project)}
       style={{ "--accent": draft?.color || "#7C3AED" } as React.CSSProperties}
       onClick={() => contextMenu && setContextMenu(null)}
     >
-      <svg className="liquid-filter-definitions" width="0" height="0" aria-hidden="true" focusable="false">
-        <defs>
-          <filter id="liquid-glass-refraction" x="-8%" y="-14%" width="116%" height="128%" colorInterpolationFilters="sRGB">
-            <feTurbulence type="fractalNoise" baseFrequency="0.018 0.029" numOctaves={1} seed={7} result="noise" />
-            <feGaussianBlur in="noise" stdDeviation={1.4} result="displacement" />
-            <feDisplacementMap in="SourceGraphic" in2="displacement" scale={7} xChannelSelector="R" yChannelSelector="G" />
-          </filter>
-        </defs>
-      </svg>
-      <div className="ambient-light" aria-hidden="true">
-        <i /><i /><i />
-      </div>
-      {particlesEnabled && <AmbientParticles theme={theme} />}
+      <AmbientBackdrop theme={theme} lens={state.project ? null : welcomeLens} motionEnabled={motionEnabled} />
       <header className="titlebar"
         onDoubleClick={(event) => {
           if (event.button === 0 && !closing && event.target instanceof Element &&
@@ -1369,20 +1414,24 @@ function Workspace({
             <button
               className={`readonly-toggle ${state.read_only ? "active" : ""}`}
               disabled={changingReadOnly}
-              title={state.read_only ? "Edit mode" : "Read-only mode"}
+              title={translate(language, state.read_only ? "编辑模式" : "只读模式")}
+              aria-label={translate(language, "只读模式")}
+              aria-pressed={state.read_only}
               onClick={() => void setReadOnly(!state.read_only)}
             >
-              <LockKeyhole size={14} />
+              {state.read_only ? <LockKeyhole size={14} /> : <LockKeyholeOpen size={14} />}
               <span>{translate(language, state.read_only ? "只读模式" : "编辑模式")}</span>
             </button>
           )}
-          <button
-            className="icon-button theme-toggle"
-              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            onClick={switchTheme}
-          >
-            {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-          </button>
+          <LiquidToggle
+            checked={theme === "dark"}
+            onCheckedChange={switchTheme}
+            label={language === "en" ? "Dark mode" : "深色模式"}
+            title={theme === "light"
+              ? (language === "en" ? "Switch to dark theme" : "切换到深色主题")
+              : (language === "en" ? "Switch to light theme" : "切换到浅色主题")}
+            motionEnabled={motionEnabled}
+          />
           <button
             className="icon-button window-control"
             title={translate(language, "最小化")}
@@ -1409,113 +1458,83 @@ function Workspace({
       </header>
 
       <div className="workspace">
-        <AnimatePresence initial={false}>
-          {state.project && sidebarOpen && (
-            <motion.aside
-              className="sidebar"
-              initial={{ width: 0 }}
-              animate={{ width: 258 }}
-              exit={{ width: 0 }}
-              transition={{ type: "spring", stiffness: 340, damping: 38 }}
-            >
-              <div className="sidebar-top">
-                <button
-                  className="library-selector"
-                  onClick={(event) => openContextMenu(event, "library", "")}
-                  title={translate(language, "资料库菜单")}
-                  aria-haspopup="menu"
-                  aria-expanded={contextMenu?.kind === "library"}
-                >
-                  <div className="library-icon">
-                    <BookOpen size={16} />
-                  </div>
-                  <div className="library-copy">
-                    <span className={`muted-label${language === "en" ? " font-bold" : ""}`}>{translate(language, "当前资料库")}</span>
-                    <strong>{state.project.name}</strong>
-                  </div>
-                  <ChevronDown size={15} className="quiet-icon" />
-                </button>
-                <button
-                  className="search-trigger"
-                  onClick={() => {
-                    setPaletteOpen(true);
-                    setPaletteQuery("");
-                  }}
-                >
-                  <Search size={15} />
-                    <span className="sidebar-action-label">{translate(language, "搜索词条")}</span>
-                  <kbd>
-                    <Command size={11} /> K
-                  </kbd>
-                </button>
-                <div className="library-actions">
-                  <button
-                    className="subtle-action"
-                    onClick={() => void openProject()}
-                  >
-                    <FolderOpen size={14} />
-                    <span className="sidebar-action-label">{translate(language, "打开资料库")}</span>
-                  </button>
-                  <button
-                    className="subtle-action"
-                    onClick={() => setCreateOpen(true)}
-                  >
-                    <FilePlus2 size={14} />
-                    <span className="sidebar-action-label">{translate(language, "新建资料库")}</span>
-                  </button>
-                  <button
-                    className="subtle-action workspace-settings-action"
-                    onClick={() => {
-                      setSettingsTypeId("");
-                      setSettingsTab("library");
-                      void navigateTo("settings");
-                    }}
-                  >
-                    <Settings2 size={14} />
-                    <span className="sidebar-action-label">{translate(language, "设置")}</span>
-                  </button>
+        {state.project && (
+          <aside
+            id="workspace-sidebar"
+            className="sidebar"
+            data-collapsed={!sidebarOpen}
+          >
+            <div className="sidebar-top">
+              <button
+                className="library-selector"
+                ref={libraryTrigger}
+                onClick={(event) => {
+                  if (sidebarOpen) {
+                    openContextMenu(event, "library", "");
+                    return;
+                  }
+                  event.stopPropagation();
+                  setContextMenu(null);
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  setGooPoint((current) => current ? null : { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 });
+                }}
+                title={state.project.name}
+                aria-label={translate(language, "资料库菜单")}
+                aria-haspopup={sidebarOpen ? "menu" : undefined}
+                aria-expanded={sidebarOpen ? contextMenu?.kind === "library" : Boolean(gooPoint)}
+              >
+                <div className="library-icon">
+                  <BookOpen size={16} />
                 </div>
-                <nav className="workspace-nav" aria-label={translate(language, "工作区")}>
-                  <button
-                    className={activeView === "entries" ? "active" : ""}
-                    aria-current={activeView === "entries" ? "page" : undefined}
-                    onClick={() => void navigateTo("entries")}
-                  >
-                    <BookOpen size={15} />
-                    <span className="sidebar-action-label">{translate(language, "词条")}</span>
-                  </button>
-                  <button
-                    className={activeView === "timeline" ? "active" : ""}
-                    aria-current={activeView === "timeline" ? "page" : undefined}
-                    onClick={() => void navigateTo("timeline")}
-                  >
-                    <CalendarDays size={15} />
-                    <span className="sidebar-action-label">{translate(language, "时间线")}</span>
-                  </button>
-                  <button
-                    className={activeView === "graph" ? "active" : ""}
-                    aria-current={activeView === "graph" ? "page" : undefined}
-                    onClick={() => {
-                      setRelatedGraphId("");
-                      setGraphFilterIds([]);
-                      void navigateTo("graph");
-                    }}
-                  >
-                    <Network size={15} />
-                    <span className="sidebar-action-label">{translate(language, "关系网")}</span>
-                  </button>
-                  <button
-                    className={activeView === "favorites" ? "active" : ""}
-                    aria-current={activeView === "favorites" ? "page" : undefined}
-                    onClick={() => void navigateTo("favorites")}
-                  >
-                    <Star size={15} />
-                    <span className="sidebar-action-label">{translate(language, "收藏夹")}</span>
-                  </button>
-                </nav>
+                <div className="library-copy sidebar-label">
+                  <span className={`muted-label${language === "en" ? " font-bold" : ""}`}>{translate(language, "当前资料库")}</span>
+                  <strong>{state.project.name}</strong>
+                </div>
+                <ChevronDown size={15} className="quiet-icon" />
+              </button>
+              <button
+                className="search-trigger"
+                title={translate(language, "搜索词条")}
+                aria-label={translate(language, "搜索词条")}
+                onClick={() => {
+                  setPaletteOpen(true);
+                  setPaletteQuery("");
+                }}
+              >
+                <span className="sidebar-nav-icon" aria-hidden="true"><Search size={15} /></span>
+                <span className="sidebar-action-label sidebar-label">{translate(language, "搜索词条")}</span>
+                <kbd className="sidebar-label" aria-hidden="true">
+                  <Command size={11} /> K
+                </kbd>
+              </button>
+              <div className="library-actions" hidden={!sidebarOpen}>
+                <button className="subtle-action" title={translate(language, "打开资料库")} onClick={() => void openProject()}>
+                  <span className="sidebar-nav-icon" aria-hidden="true"><FolderOpen size={14} /></span>
+                  <span className="sidebar-action-label">{translate(language, "打开资料库")}</span>
+                </button>
+                <button className="subtle-action" title={translate(language, "新建资料库")} onClick={() => setCreateOpen(true)}>
+                  <span className="sidebar-nav-icon" aria-hidden="true"><FilePlus2 size={14} /></span>
+                  <span className="sidebar-action-label">{translate(language, "新建资料库")}</span>
+                </button>
               </div>
+              <nav className="workspace-nav" aria-label={translate(language, "工作区")}>
+                {workspaceViews.map(({ id, label, icon: Icon }) => {
+                  const title = translate(language, label);
+                  const current = activeView === id;
+                  return (
+                    <button key={id} className={current ? "active" : ""}
+                      title={title} aria-label={title} aria-current={current ? "page" : undefined}
+                      onClick={() => openWorkspaceView(id)}>
+                      <span className="sidebar-nav-icon" aria-hidden="true"><Icon size={15} /></span>
+                      <span className="sidebar-action-label sidebar-label">{title}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
 
-              {state.project && <div className="sidebar-section-heading">
+            <div className="sidebar-details" inert={!sidebarOpen}>
+              <div className="sidebar-section-heading">
                 <span>{language === "en" ? "Entry Types" : "词条分类"}</span>
                 <div className="category-actions">
                   {state.project && (
@@ -1543,7 +1562,7 @@ function Workspace({
                     <ChevronsUpDown size={14} />
                   </button>
                 </div>
-              </div>}
+              </div>
               <ElasticScroll className="type-list">
                 <LayoutGroup id="entity-navigation">
                   {state.types.map((type) => {
@@ -1557,6 +1576,7 @@ function Workspace({
                         >
                           <button
                             aria-expanded={openTypeIds[type.id] !== false}
+                            title={displayTypeName(language, type)}
                             onClick={() => {
                               setActiveTypeId(type.id);
                               setOpenTypeIds((current) => ({
@@ -1568,7 +1588,7 @@ function Workspace({
                               openContextMenu(event, "type", type.id)
                             }
                           >
-                            <TypeIcon type={type} size={14} />
+                            <span className="sidebar-nav-icon" aria-hidden="true"><TypeIcon type={type} size={14} /></span>
                             <span className="sidebar-action-label">{displayTypeName(language, type)}</span>
                             <span className="type-count">
                               {
@@ -1618,6 +1638,7 @@ function Workspace({
                                   <button
                                     key={entity.id}
                                     className={`entry-nav ${sidebarSelectedId === entity.id ? "selected" : ""}`}
+                                    title={entity.name}
                                     onClick={() => {
                                       if (activeView === "graph") openRelatedGraph(entity.id);
                                       else void selectEntity(entity);
@@ -1688,7 +1709,7 @@ function Workspace({
                 )}
               </ElasticScroll>
 
-              {state.project && <div className="sidebar-bottom">
+              <div className="sidebar-bottom">
                 <div className="library-count">
                   <span className="status-square" />
                   {state.entities.length} {translate(language, "词条")}
@@ -1705,17 +1726,22 @@ function Workspace({
                     </span>
                   </div>
                 </div>
-              </div>}
-            </motion.aside>
-          )}
-        </AnimatePresence>
+              </div>
+            </div>
+          </aside>
+        )}
 
-        <main className="main-panel">
+        <AnimatePresence key={state.project?.path} mode="wait" initial={false}>
+        <ViewFade as="main" key={activeView} className="main-panel" motionEnabled={motionEnabled}
+          animation={pageFade}>
           {state.project && activeView !== "graph" && activeView !== "timeline" && <div className="toolbar">
+            <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
             <div className="breadcrumb">
               <button
                 className="icon-button"
                 title={translate(language, sidebarOpen ? "收起侧栏" : "展开侧栏")}
+                aria-expanded={sidebarOpen}
+                aria-controls="workspace-sidebar"
                 onClick={() => setSidebarOpen((open) => !open)}
               >
                 {sidebarOpen ? (
@@ -1775,14 +1801,16 @@ function Workspace({
                 </motion.button>
               )}
               {activeView === "entries" && draft && (
-                <button
-                  className={`toolbar-text-action ${compactWindow ? "compact" : ""}`}
+                <motion.button
+                  className="icon-button entry-graph-action"
                   title={translate(language, "查看当前词条及其直接关联图谱")}
+                  aria-label={translate(language, "查看当前词条及其直接关联图谱")}
+                  whileHover={motionEnabled ? { scale: 1.08 } : undefined}
+                  whileTap={motionEnabled ? { scale: 0.9 } : undefined}
                   onClick={openCurrentRelatedGraph}
                 >
                   <Network size={14} />
-                  {!compactWindow && <span>{translate(language, "关联图谱")}</span>}
-                </button>
+                </motion.button>
               )}
               {activeView === "entries" && (
                 <button
@@ -1810,19 +1838,11 @@ function Workspace({
             </div>
           )}
 
-          <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={activeView}
-            className="main-view-transition"
-            initial={motionEnabled ? { opacity: 0, y: 5 } : false}
-            animate={{ opacity: 1, y: 0 }}
-            exit={motionEnabled ? { opacity: 0, y: -3 } : { opacity: 1 }}
-            transition={{ duration: motionEnabled ? 0.16 : 0, ease: [0.22, 1, 0.36, 1] }}
-          >
           {activeView === "settings" && state.project ? (
             <SettingsView
               key={`${state.project.path}-${settingsTab}-${settingsTypeId}`}
               state={state}
+              motionEnabled={motionEnabled}
               initialTab={settingsTab}
               initialTypeId={settingsTypeId}
               onProjectUpdated={syncState}
@@ -1831,9 +1851,7 @@ function Workspace({
               language={language}
               onLanguageChange={onLanguageChange}
               onError={reportError}
-              particlesEnabled={particlesEnabled}
               transitionsEnabled={transitionsEnabled}
-              onParticlesChange={onParticlesChange}
               onTransitionsChange={onTransitionsChange}
               timelineMode={timelineMode}
               onTimelineModeChange={onTimelineModeChange}
@@ -1884,7 +1902,6 @@ function Workspace({
               <section className="favorites-page">
                 <header className="view-header">
                   <div>
-                    <span className="section-kicker">{translate(language, "已收藏的设定")}</span>
                     <h1>{translate(language, "收藏夹")}</h1>
                   </div>
                   <span className="heading-count">
@@ -1943,46 +1960,45 @@ function Workspace({
             </ElasticScroll>
           ) : !state.project ? (
             <section className="welcome-state startup-welcome">
-              <div className="startup-mark liquid-glass" aria-hidden="true">
+              <Glass className="startup-mark" ref={setWelcomeLens} variant="clear" aria-hidden="true">
                 <img src={brandMark} alt="" />
-              </div>
-              <h1>{translate(language, "打开一卷世界")}</h1>
+              </Glass>
+              <WeightWave text="AETHERCOD" motionEnabled={motionEnabled} />
               <p>{translate(language, "从本地资料库继续构建你的世界观。")}</p>
               <div className="welcome-actions">
-                <button
-                  className="primary-button startup-primary liquid-glass"
-                  onClick={() => void openProject()}
-                >
-                  <FolderOpen size={16} />
-                  {translate(language, "打开资料库")}
-                </button>
-                <button
-                  className="secondary-button startup-secondary liquid-glass"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  <Plus size={16} />
-                  {translate(language, "新建资料库")}
-                </button>
+                <Glass className="startup-action optical-card" variant="regular"
+                  tint="#6366f1" interactive>
+                  <button type="button" onClick={() => void openProject()}>
+                    <FolderOpen size={16} />{translate(language, "打开资料库")}
+                  </button>
+                </Glass>
+                <Glass className="startup-action optical-card" variant="clear" interactive>
+                  <button type="button" onClick={() => setCreateOpen(true)}>
+                    <Plus size={16} />{translate(language, "新建资料库")}
+                  </button>
+                </Glass>
               </div>
               {recentLibraries.length > 0 && (
                 <section className="startup-recents" aria-labelledby="recent-libraries-title">
                 <h2 id="recent-libraries-title">{translate(language, "最近打开")}</h2>
                 <ul className="recent-libraries">
                   {recentLibraries.map((library) => (
-                    <li className="recent-library liquid-glass" key={library.path}>
-                      <button type="button" className="recent-open" title={library.path} onClick={() => void openProject(library.path)}>
-                        <span className="recent-badge" aria-hidden="true"><BookOpen size={17} /></span>
-                        <span className="recent-copy">
-                          <strong>{library.name}</strong>
-                          <span>{library.path.split(/[\\/]/).at(-1)}</span>
-                        </span>
-                      </button>
-                      <button type="button" className="recent-remove"
-                        aria-label={`${translate(language, "移除最近打开记录")} ${library.name}`}
-                        title={translate(language, "移除最近打开记录")}
-                        onClick={() => setRecentLibraries((current) => current.filter(({ path }) => path !== library.path))}>
-                        <X size={13} aria-hidden="true" />
-                      </button>
+                    <li className="recent-library" key={library.path}>
+                      <Glass className="recent-library-glass optical-card" variant="clear" interactive>
+                        <button type="button" className="recent-open" title={library.path} onClick={() => void openProject(library.path)}>
+                          <span className="recent-badge" aria-hidden="true"><BookOpen size={17} /></span>
+                          <span className="recent-copy">
+                            <strong>{library.name}</strong>
+                            <span>{library.path.split(/[\\/]/).at(-1)}</span>
+                          </span>
+                        </button>
+                        <button type="button" className="recent-remove"
+                          aria-label={`${translate(language, "移除最近打开记录")} ${library.name}`}
+                          title={translate(language, "移除最近打开记录")}
+                          onClick={() => setRecentLibraries((current) => current.filter(({ path }) => path !== library.path))}>
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </Glass>
                     </li>
                   ))}
                 </ul>
@@ -1991,19 +2007,13 @@ function Workspace({
             </section>
           ) : (
           <div className="entry-view" key={state.project.path}>
-            <AnimatePresence initial={false} mode="wait">
-              {draft && (
-              <EntryPage key={draft.id} motionEnabled={motionEnabled}>
+            <div className="entry-page" hidden={!draft && !loadingEntry} aria-busy={loadingEntry}>
+              <ElasticScroll className="document-scroll">
                 <article className={state.writable ? "document is-editing" : "document is-reading"}>
-                  <div className="document-glow" />
-                  <AnimatePresence initial={false}>
-                  <motion.div
-                    key={state.writable ? "edit" : "read"}
-                    className="document-content"
-                    initial={motionEnabled ? { opacity: 0.18, y: 4 } : false}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: motionEnabled ? 0.24 : 0, ease: "easeOut" }}
-                  >
+                  <div className="document-content">
+                    <div className="entry-document-heading" ref={entryHeading}>
+                    <AnimatePresence initial={false} mode="wait">
+                    {draft && <ViewFade key={draft.id} motionEnabled={motionEnabled} animation={entryAnimation}>
                     <div className="document-eyebrow">
                       <span
                         className="type-badge"
@@ -2092,17 +2102,36 @@ function Workspace({
                       }
                     />
 
-                    {visibleProperties.length > 0 && (
-                      <section className="document-section properties-section">
-                        <div className="section-heading">
-                          <h2>{translate(language, "属性")}</h2>
-                        </div>
-                        <div className="property-grid properties-panel liquid-glass">
-                          {visibleProperties.map(renderProperty)}
-                        </div>
-                      </section>
+                    </ViewFade>}
+                    </AnimatePresence>
+                    {!draft && loadingEntry && (
+                      <div className="entry-loading-message" role="status"
+                        style={{ minHeight: propertyPlaceholder.current.heading }}>
+                        {translate(language, "正在加载")}
+                      </div>
                     )}
+                    </div>
 
+                    <section className="document-section properties-section"
+                      hidden={!visibleProperties.length && !(loadingEntry && propertyPlaceholder.current.panel)}>
+                      <div className="section-heading">
+                        <h2>{translate(language, "属性")}</h2>
+                      </div>
+                      <div ref={propertiesPanel} className="properties-panel relative"
+                        style={loadingEntry ? { minHeight: propertyPlaceholder.current.panel } : undefined}>
+                        <AnimatePresence initial={false} mode="wait">
+                          {draft && visibleProperties.length > 0 && (
+                            <ViewFade key={draft.id} className="property-grid" motionEnabled={motionEnabled} animation={entryAnimation}>
+                              {visibleProperties.map(renderProperty)}
+                            </ViewFade>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    </section>
+
+                    <div className="relative">
+                    <AnimatePresence initial={false} mode="wait">
+                    {draft && <ViewFade key={draft.id} motionEnabled={motionEnabled} animation={entryAnimation}>
                     {(state.writable || draft.notes.trim()) && <section className="document-section prose-section">
                       <div className="section-heading">
                         <h2>{translate(language, "正文")}</h2>
@@ -2153,8 +2182,8 @@ function Workspace({
                             return (
                               <motion.button
                                 key={relation.id}
-                                className="relation-pill liquid-glass"
-                                style={{ "--liquid-tint": target?.color ?? draft.color } as React.CSSProperties}
+                                className="relation-pill"
+                                style={{ "--relation-color": target?.color ?? draft.color } as React.CSSProperties}
                                 whileHover={{ y: -1 }}
                                 onPointerEnter={(event) => {
                                   if (event.pointerType === "touch") return;
@@ -2435,15 +2464,14 @@ function Workspace({
                       </section>
                     </div>
 
-                  </motion.div>
-                  </AnimatePresence>
+                    </ViewFade>}
+                    </AnimatePresence>
+                    </div>
+                  </div>
                 </article>
-              </EntryPage>
-              )}
-            </AnimatePresence>
-            {!draft && (loadingEntry ? (
-              <div className="entry-status empty-view" role="status">{translate(language, "正在加载")}</div>
-            ) : selectedId ? (
+              </ElasticScroll>
+            </div>
+            {!draft && !loadingEntry && (selectedId ? (
               <section className="entry-status welcome-state compact-welcome">
                 <h1>{translate(language, "无法打开此词条")}</h1>
                 <p>{translate(language, "词条可能已被删除，或暂时无法加载。")}</p>
@@ -2462,9 +2490,8 @@ function Workspace({
             ))}
           </div>
           )}
-          </motion.div>
-          </AnimatePresence>
-        </main>
+        </ViewFade>
+        </AnimatePresence>
 
         <AnimatePresence initial={false}>
           {inspectorOpen &&
@@ -2482,14 +2509,6 @@ function Workspace({
                 <div className="inspector-header">
                   <span>{translate(language, "检视器")}</span>
                   <div className="flex items-center gap-1">
-                    <button
-                      className="icon-button compact"
-                      title={translate(language, "查看当前词条及其直接关联图谱")}
-                      disabled={!draft}
-                      onClick={openCurrentRelatedGraph}
-                    >
-                      <Network size={14} />
-                    </button>
                     <button
                       className="icon-button compact"
                       title={translate(language, "关闭检视栏")}
@@ -2623,13 +2642,18 @@ function Workspace({
         </AnimatePresence>
       </div>
 
+      {!sidebarOpen && <LibraryGooMenu trigger={libraryTrigger} point={gooPoint}
+        close={closeGooMenu} actions={libraryActions} motionEnabled={motionEnabled}
+        label={translate(language, "资料库菜单")} />}
       <AnimatePresence>
         {contextMenu && (
           <motion.div
-            className="context-menu glass-menu"
+            className={`context-menu glass-menu${contextMenu.kind === "library" ? " dynamic-library-menu" : ""}`}
+            role={contextMenu.kind === "library" ? "menu" : undefined}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            {...glassSlide(3)}
-            transition={{ duration: 0.14 }}
+            {...(contextMenu.kind === "library"
+              ? menuReveal(motionEnabled)
+              : { ...glassSlide(3), transition: { duration: 0.14 } })}
             onClick={(event) => {
               event.stopPropagation();
               if ((event.target as Element).closest("button"))
@@ -2638,40 +2662,14 @@ function Workspace({
             onContextMenu={(event) => event.preventDefault()}
           >
             {contextMenu.kind === "library" ? (
-              <>
-                <button onClick={() => void openProject()}>
-                  <FolderOpen size={14} />
-                  {translate(language, "打开资料库")}
-                </button>
-                <button onClick={() => setCreateOpen(true)}>
-                  <FilePlus2 size={14} />
-                  {translate(language, "新建资料库")}
-                </button>
-                {state.project && (
-                  <button
-                    onClick={() => {
-                      setSettingsTab("library");
-                      setSettingsTypeId("");
-                      void navigateTo("settings");
-                    }}
-                  >
-                    <Settings2 size={14} />
-                    {translate(language, "资料库设置")}
-                  </button>
-                )}
-                {state.project && (
-                  <>
-                    <button onClick={() => void exportJson()}>
-                      <Save size={14} />
-                      {translate(language, "导出为 JSON")}
-                    </button>
-                    <button disabled={!state.writable} onClick={() => void importJson()}>
-                      <FolderOpen size={14} />
-                      {translate(language, "导入 JSON")}
-                    </button>
-                  </>
-                )}
-              </>
+              libraryActions.map(({ icon: Icon, label, run, disabled }) => (
+                <motion.button key={label} type="button" role="menuitem" disabled={disabled}
+                  whileHover={motionEnabled ? { x: 2 } : undefined}
+                  transition={{ type: "spring", stiffness: 500, damping: 31 }} onClick={run}>
+                  <Icon size={14} />
+                  {label}
+                </motion.button>
+              ))
             ) : contextMenu.kind === "type" ? (
               (() => {
                 const type = state.types.find(
@@ -2762,6 +2760,8 @@ function Workspace({
             onMouseDown={() => setPaletteOpen(false)}
           >
             <motion.div
+              {...paletteModal}
+              aria-label={translate(language, "搜索词条")}
               className="command-palette"
               {...glassSlide(8)}
               exit={{
@@ -2776,10 +2776,12 @@ function Workspace({
               transition={{ duration: 0.05, ease: [0.22, 1, 0.36, 1] }}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              {paletteOpen && <Glass className="optical-surface optical-overlay" aria-hidden="true" />}
               <div className="palette-search">
                 <Search size={18} />
                 <input
-                  ref={paletteInput}
+                  data-initial-focus
+                  aria-label={translate(language, "搜索词条")}
                   value={paletteQuery}
                   onChange={(event) => {
                     setPaletteQuery(event.target.value);
@@ -2792,16 +2794,17 @@ function Workspace({
                 <kbd>ESC</kbd>
               </div>
               <div className="palette-label">
-                {translate(language, "词条")} <span>{paletteItems.length}</span>
+                {translate(language, "词条")} <span>{paletteItems.length > visibleItems.length ? visibleItems.length + " / " : ""}{paletteItems.length}</span>
               </div>
-              <div className="palette-results">
-                {paletteItems.slice(0, 12).map((entity, index) => {
+              <div ref={paletteList} className="palette-results">
+                {visibleItems.map((entity, index) => {
                   const type = typeById(entity.type_id);
                   return (
                     <button
                       key={entity.id}
-                      className={`palette-result ${paletteIndex === index ? "highlighted" : ""}`}
-                      onMouseEnter={() => setPaletteIndex(index)}
+                      className={`palette-result ${activeIndex === index ? "highlighted" : ""}`}
+                      onPointerMove={() => setPaletteIndex(index)}
+                      onFocus={() => setPaletteIndex(index)}
                       onClick={() => {
                         void selectEntity(entity);
                         setPaletteOpen(false);
@@ -2854,14 +2857,14 @@ function Workspace({
           >
             <motion.form
               className="create-dialog"
-              role="dialog"
-              aria-modal="true"
+              {...typeModal}
               aria-label={translate(language, "新建词条类型")}
               onSubmit={(event) => void submitCreateType(event)}
               initial={glassSlide(8).initial}
               animate={glassSlide(8).animate}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              <Glass className="optical-surface optical-overlay" aria-hidden="true" />
               <div className="dialog-heading">
                 <div>
                   <span className="section-kicker">{translate(language, "词条结构")}</span>
@@ -2879,7 +2882,7 @@ function Workspace({
               <label>
                 {translate(language, "类型名称")}
                 <input
-                  autoFocus
+                  data-initial-focus
                   value={typeCreateValues.name}
                   onChange={(event) =>
                     setTypeCreateValues((current) => ({
@@ -2931,14 +2934,17 @@ function Workspace({
           >
             <motion.form
               className="create-dialog"
+              {...projectModal}
+              aria-labelledby="create-project-title"
               onSubmit={(event) => void createProject(event)}
               {...glassSlide(8)}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              <Glass className="optical-surface optical-overlay" aria-hidden="true" />
               <div className="dialog-heading">
                 <div>
                   <span className="section-kicker">{translate(language, "本地资料库")}</span>
-                  <h2>{language === "en" ? "Create a New World" : "新建世界"}</h2>
+                  <h2 id="create-project-title">{language === "en" ? "Create a New World" : "新建世界"}</h2>
                 </div>
                 <button
                   type="button"
@@ -2952,7 +2958,7 @@ function Workspace({
               <label>
                 {translate(language, "资料库名称")}
                 <input
-                  autoFocus
+                  data-initial-focus
                   value={createValues.name}
                   onChange={(event) =>
                     setCreateValues((value) => ({
@@ -3072,23 +3078,6 @@ type DateParts = {
   date_value?: string | null;
   precision?: string;
 };
-
-function EntryPage({ children, motionEnabled }: { children: ReactNode; motionEnabled: boolean }) {
-  const isPresent = useIsPresent();
-
-  return (
-    <motion.div
-      className="entry-page"
-      inert={!isPresent}
-      initial={motionEnabled ? { opacity: 0, y: 6 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      exit={motionEnabled ? { opacity: 0, y: -4, transition: { duration: 0.13, ease: "easeIn" } } : undefined}
-      transition={{ duration: motionEnabled ? 0.18 : 0, ease: [0.22, 1, 0.36, 1] }}
-    >
-      <ElasticScroll className="document-scroll">{children}</ElasticScroll>
-    </motion.div>
-  );
-}
 
 function readDateParts(value: DateParts | string | null | undefined): DateParts {
   const stored = typeof value === "string" ? value : value?.date_value ?? "";
@@ -3567,6 +3556,7 @@ function EditableText({
                 );
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (completion && candidates.length) {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                   event.preventDefault();

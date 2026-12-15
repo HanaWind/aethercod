@@ -42,7 +42,7 @@ export default function ColorPicker({
   const openedColor = useRef(value);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const selection = /^#[0-9a-f]{6}$/i.test(value) ? value : "#7C3AED";
+  const selection = /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#7C3AED";
   const rgb = [1, 3, 5].map((index) =>
     parseInt(selection.slice(index, index + 2), 16),
   );
@@ -64,18 +64,19 @@ export default function ColorPicker({
         setPosition(null);
     };
     const closeWithEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
         setPosition(null);
         trigger.current?.focus();
       }
     };
     const closeOnResize = () => setPosition(null);
     window.addEventListener("pointerdown", closeOutside);
-    window.addEventListener("keydown", closeWithEscape);
+    window.addEventListener("keydown", closeWithEscape, true);
     window.addEventListener("resize", closeOnResize);
     return () => {
       window.removeEventListener("pointerdown", closeOutside);
-      window.removeEventListener("keydown", closeWithEscape);
+      window.removeEventListener("keydown", closeWithEscape, true);
       window.removeEventListener("resize", closeOnResize);
     };
   }, [open]);
@@ -105,19 +106,18 @@ export default function ColorPicker({
     });
   };
 
+  const setColor = (color: string) => {
+    setHexInput(null);
+    onChange(color);
+  };
+
   const pick = (event: React.PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const dx = (event.clientX - bounds.left) / bounds.width - 0.5;
     const dy = (event.clientY - bounds.top) / bounds.height - 0.5;
     const hue = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
-    setHexInput(null);
-    onChange(
-      fromHsv(
-        hue,
-        Math.min(1, 2 * Math.hypot(dx, dy)),
-        Math.max(brightness, 0.15),
-      ),
-    );
+    const radius = Math.min(1, 2 * Math.hypot(dx, dy));
+    setColor(fromHsv(hue, radius, brightness || 1));
   };
 
   const shell = trigger.current?.closest(".app-shell");
@@ -134,7 +134,7 @@ export default function ColorPicker({
         onClick={toggle}
       >
         <i style={{ background: selection }} />
-        <span>{selection.toUpperCase()}</span>
+        <span>{selection}</span>
         <Palette size={14} />
         <ChevronDown size={13} />
       </button>
@@ -157,15 +157,11 @@ export default function ColorPicker({
                       type="button"
                       title={color}
                       aria-label={`${t("选择")} ${color}`}
-                      aria-pressed={
-                        color.toLowerCase() === selection.toLowerCase()
-                      }
+                      aria-pressed={color === selection}
                       style={{ "--swatch": color } as React.CSSProperties}
-                      onClick={() => { setHexInput(null); onChange(color); }}
+                      onClick={() => setColor(color)}
                     >
-                      {color.toLowerCase() === selection.toLowerCase() && (
-                        <Check size={11} />
-                      )}
+                      {color === selection && <Check size={11} />}
                     </button>
                   ))}
                 </div>
@@ -190,6 +186,7 @@ export default function ColorPicker({
                       <div className="color-picker-heading">{t("RGB 色轮")}</div>
                       <div
                         className="color-wheel"
+                        style={{ "--wheel-brightness": brightness } as React.CSSProperties}
                         role="slider"
                         aria-label={t("色相")}
                         aria-valuemin={0}
@@ -197,9 +194,7 @@ export default function ColorPicker({
                         aria-valuenow={Math.floor(hue)}
                         tabIndex={0}
                         onPointerDown={(event) => {
-                          event.currentTarget.setPointerCapture(
-                            event.pointerId,
-                          );
+                          event.currentTarget.setPointerCapture(event.pointerId);
                           pick(event);
                         }}
                         onPointerMove={(event) => {
@@ -208,25 +203,15 @@ export default function ColorPicker({
                         onKeyDown={(event) => {
                           if (!event.key.startsWith("Arrow")) return;
                           event.preventDefault();
-                          setHexInput(null);
-                          const delta =
-                            event.key === "ArrowLeft" ||
-                            event.key === "ArrowDown"
-                              ? -5
-                              : 5;
-                          onChange(
-                            fromHsv(
-                              (hue + delta + 360) % 360,
-                              Math.max(saturation, 0.3),
-                              Math.max(brightness, 0.15),
-                            ),
-                          );
+                          const decrease = event.key === "ArrowLeft" || event.key === "ArrowDown";
+                          const nextHue = (hue + (decrease ? -5 : 5) + 360) % 360;
+                          setColor(fromHsv(nextHue, Math.max(saturation, 0.3), brightness || 1));
                         }}
                       >
                         <span
                           style={{
-                            left: 50 + 48 * saturation * Math.sin(angle) + "%",
-                            top: 50 - 48 * saturation * Math.cos(angle) + "%",
+                            left: 50 + 50 * saturation * Math.sin(angle) + "%",
+                            top: 50 - 50 * saturation * Math.cos(angle) + "%",
                             background: selection,
                           }}
                         />
@@ -238,16 +223,7 @@ export default function ColorPicker({
                           min={0}
                           max={100}
                           value={Math.round(brightness * 100)}
-                          onChange={(event) => {
-                            setHexInput(null);
-                            onChange(
-                              fromHsv(
-                                hue,
-                                saturation,
-                                Number(event.target.value) / 100,
-                              ),
-                            );
-                          }}
+                          onChange={(event) => setColor(fromHsv(hue, saturation, Number(event.target.value) / 100))}
                         />
                       </label>
                       <div className="rgb-channels">
@@ -260,18 +236,9 @@ export default function ColorPicker({
                               max={255}
                               value={rgb[index]}
                               onChange={(event) => {
-                                setHexInput(null);
-                                const channelValue = Math.min(
-                                  255,
-                                  Math.max(0, Number(event.target.value)),
-                                );
-                                onChange(
-                                  toHex(
-                                    rgb.map((value, offset) =>
-                                      offset === index ? channelValue : value,
-                                    ),
-                                  ),
-                                );
+                                const channels = [...rgb];
+                                channels[index] = Math.min(255, Math.max(0, Number(event.target.value)));
+                                setColor(toHex(channels));
                               }}
                             />
                           </label>
@@ -280,7 +247,7 @@ export default function ColorPicker({
                       <div className="rgb-channels color-hex">
                         <label>
                           {t("十六进制")}
-                          <input value={hexInput ?? selection.toUpperCase()}
+                          <input value={hexInput ?? selection}
                             onChange={(event) => setHexInput(event.target.value)}
                             aria-invalid={!validHex}
                             title={t("请输入六位十六进制颜色值")}
@@ -288,10 +255,7 @@ export default function ColorPicker({
                         </label>
                       </div>
                       <div className="color-picker-actions">
-                        <button type="button" className="secondary-button" onClick={() => {
-                          setHexInput(null);
-                          onChange(openedColor.current);
-                        }}>{t("重置")}</button>
+                        <button type="button" className="secondary-button" onClick={() => setColor(openedColor.current)}>{t("重置")}</button>
                         <button type="button" className="primary-button" disabled={!validHex}
                           onClick={() => {
                             if (hexInput !== null) onChange(`#${hex.toUpperCase()}`);
