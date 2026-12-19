@@ -1,0 +1,126 @@
+/* Use the scale longhand so rotation, Framer transforms and layout stay independent. */
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell:not(.motion-disabled) {
+    --feedback-color: var(--lg-focus);
+    --feedback-hover: 1.032;
+    --feedback-press: .945;
+    --feedback-spring: 310ms linear(0, .19 6%, .77 20%, 1.06 33%, 1.14 42%, 1.02 63%, .98 77%, 1);
+    --feedback-down: 65ms cubic-bezier(.18, .8, .28, 1);
+
+    :is(.favorite-toggle, .favorite-card-remove) { --feedback-color: #e6ad27; }
+    .relation-pill { --feedback-color: var(--relation-color, var(--lg-focus)); }
+    button.timeline-entry-chip { --feedback-color: var(--timeline-color, var(--lg-focus)); }
+    :is(.destructive-action, .danger-button, .danger-menu-item, .close-library-pill) {
+      --feedback-color: var(--danger);
+    }
+    :is(.icon-button, .favorite-toggle, .graph-icon-button, .graph-hop-control button,
+      .type-icon-options button, .add-type-entry, .type-more-button, .entry-more-button, .recent-remove) {
+      --feedback-hover: 1.075;
+      --feedback-press: .895;
+    }
+
+    /* Only standalone actions and segments move as a whole. */
+    :is(.primary-button, .secondary-button, .small-submit, .topbar-save, .readonly-toggle,
+      .close-library-pill, .icon-button, .favorite-toggle, .subtle-action, .add-type-entry,
+      .type-more-button, .entry-more-button, .recent-remove, .entry-add-date-trigger,
+      button.timeline-entry-chip, .relation-pill,
+      .type-icon-options button, .settings-tabs button, .language-options button,
+      .timeline-mode-option, button.graph-control, .graph-layout-button, .graph-hop-control button,
+      .graph-filter-chip button, .graph-filter-clear, .command-close):not(.window-control, :disabled, [aria-disabled="true"]) {
+      transition: scale var(--feedback-spring), box-shadow var(--duration-fast) ease,
+        color var(--duration-fast) ease, background-color var(--duration-fast) ease,
+        border-color var(--duration-fast) ease, opacity var(--duration-fast) ease;
+
+      @media (hover: hover) {
+        &:hover {
+          scale: var(--feedback-hover);
+          box-shadow: 0 0 12px color-mix(in srgb, var(--feedback-color) 28%, transparent),
+            inset 0 0 8px color-mix(in srgb, var(--feedback-color) 10%, transparent);
+        }
+      }
+      &:active {
+        scale: var(--feedback-press);
+        transition: scale var(--feedback-down), box-shadow var(--duration-fast) ease;
+      }
+    }
+
+    /* Move the label with its glyph without scaling the selection bar or hit area. */
+    :is(.workspace-nav button, .type-heading > button:first-child, .entry-nav, .entry-search .command-trigger) {
+      @media (hover: hover) {
+        &:enabled:hover { --row-scale: 1.055; }
+        &:enabled:hover .sidebar-nav-icon {
+          filter: drop-shadow(0 0 3px color-mix(in srgb, var(--feedback-color) 50%, transparent));
+        }
+      }
+      &:enabled:active:not(.command-trigger) {
+        --row-scale: .94;
+        --row-motion: var(--feedback-down);
+      }
+      > :is(.sidebar-nav-icon, .sidebar-action-label, .entry-name, .entity-dot) {
+        scale: var(--row-scale, none);
+        transition: scale var(--row-motion, var(--feedback-spring)), opacity var(--duration-fast) ease,
+          box-shadow var(--duration-fast) ease, filter var(--duration-fast) ease;
+      }
+      > :is(.sidebar-action-label, .entry-name) { transform-origin: left center; }
+    }
+
+    /* Scale the actual glass with its contents, keeping the remove button independent. */
+    :is(.startup-action, .recent-library) {
+      transition: scale var(--feedback-spring), box-shadow var(--duration-fast) ease;
+      @media (hover: hover) {
+        &:has(:is(.startup-action > button, .recent-open):hover) {
+          scale: var(--feedback-hover);
+          box-shadow: 0 0 15px color-mix(in srgb, var(--feedback-color) 26%, transparent);
+        }
+      }
+      &:has(:is(.startup-action > button, .recent-open):active) {
+        scale: var(--feedback-press);
+        transition: scale var(--feedback-down);
+      }
+    }
+
+    /* Keep menu anchors and row hit areas stable. */
+    :is(.library-selector, .history-heading,
+      .backlink-row, .taxonomy-choice, .context-menu button, .palette-result, .graph-filter-result,
+      .dropdown-trigger, .type-icon-trigger, .color-picker-trigger, .graph-zoom-reset,
+      .graph-filter-wrap .command-trigger):not(:disabled, [aria-disabled="true"]) {
+      @media (hover: hover) {
+        &:hover {
+          --glyph-scale: 1.09;
+          --glyph-glow: drop-shadow(0 0 3px color-mix(in srgb, var(--feedback-color) 52%, transparent));
+        }
+      }
+      &:not(.command-trigger):active {
+        --glyph-scale: .87;
+        --glyph-motion: var(--feedback-down);
+      }
+      > :is(svg, .library-icon, .entity-dot, .palette-type-icon,
+        .graph-zoom-level, .taxonomy-choice > span:first-child) {
+        scale: var(--glyph-scale, none);
+        filter: var(--glyph-glow, none);
+        transition: scale var(--glyph-motion, var(--feedback-spring)), filter var(--duration-fast) ease,
+          transform 180ms var(--ease-out), rotate 180ms var(--ease-out), color var(--duration-fast) ease;
+      }
+    }
+
+    /* A small text emphasis avoids resizing long scrollable option rows. */
+    :is(.dropdown-menu button, .field-definition-row > button:first-child, .history-entry):enabled {
+      @media (hover: hover) {
+        &:hover {
+          --option-scale: 1.025;
+          --option-glow: 0 0 7px color-mix(in srgb, var(--feedback-color) 35%, transparent);
+        }
+      }
+      &:active {
+        --option-scale: .965;
+        --option-motion: var(--feedback-down);
+      }
+      > :is(span:first-child, strong) {
+        scale: var(--option-scale, none);
+        transform-origin: left center;
+        text-shadow: var(--option-glow, none);
+        transition: scale var(--option-motion, var(--feedback-spring)), text-shadow var(--duration-fast) ease;
+      }
+    }
+  }
+}

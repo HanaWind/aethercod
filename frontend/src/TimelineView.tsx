@@ -1,14 +1,16 @@
+import SidebarToggle from "./SidebarToggle";
 import { formatWorldDate } from "./worldDate";
 import { Glass } from "glisse";
 import Dropdown from "./Dropdown";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarDays, ChevronLeft, ChevronRight, ExternalLink, Filter, Network, X } from "lucide-react";
+import { CalendarDays, ChevronRight, ExternalLink, Filter, Network, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { EntitySummary, EntityType, TimelineEntry } from "./api";
 import ElasticScroll from "./ElasticScroll";
-import { glassFade, glassSlide, viewFadeTransition } from "./glassMotion";
+import { glassFade, glassSlide, menuReveal, viewFadeTransition } from "./glassMotion";
 import ViewFade, { sectionFade } from "./ViewFade";
+import { useModal } from "./useModal";
 import { displayTypeName, translate, type Language } from "./i18n";
 import { TimelineModeControl } from "./TimelineModeControl";
 import TimelineEventCard from "./TimelineEventCard";
@@ -57,6 +59,7 @@ export default function TimelineView({
     viewport: null,
   });
   const [selectedEvent, setSelectedEvent] = useState<TimelineEntry | null>(null);
+  const eventModal = useModal<HTMLElement>(!!selectedEvent, () => setSelectedEvent(null));
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; event: TimelineEntry } | null>(null);
   const startYear = parseTimelineYear(start);
   const endYear = parseTimelineYear(end);
@@ -102,6 +105,11 @@ export default function TimelineView({
   const t = (value: string) => translate(language, value);
   const animation = motionEnabled ? viewFadeTransition : { duration: 0 };
   const modalHost = page.current?.closest(".app-shell");
+  const clearYears = () => {
+    setStart("");
+    setEnd("");
+    startInput.current?.focus();
+  };
   const openContextMenu = useCallback((pointer: React.MouseEvent<HTMLElement>, event: TimelineEntry) => {
     pointer.preventDefault();
     const bounds = pointer.currentTarget.getBoundingClientRect();
@@ -117,6 +125,16 @@ export default function TimelineView({
     <div className="empty-view timeline-empty">
       <CalendarDays size={22} />
       <strong>{t(events.length ? "没有符合筛选条件的事件" : "时间线尚无纪年节点")}</strong>
+      {events.length > 0 && (hasYearFilter || typeId || visibleRange) && (
+        <button type="button" className="secondary-button" onClick={() => {
+          clearYears();
+          setTypeId("");
+          setScatter({ selection: null, viewport: null });
+        }}>
+          <RotateCcw size={14} aria-hidden="true" />
+          {t("重置")}
+        </button>
+      )}
     </div>
   );
 
@@ -141,19 +159,13 @@ export default function TimelineView({
       <header className="timeline-view-header">
         <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
         <div className="timeline-heading">
-          <button type="button" className="icon-button"
-            title={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
-            aria-label={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
-            aria-expanded={sidebarOpen}
-            onClick={onToggleSidebar}>
-            {sidebarOpen ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
-          </button>
+          <SidebarToggle language={language} open={sidebarOpen} onToggle={onToggleSidebar} />
           <h1>{t("时间线")}</h1>
           {era.trim() && <span className="timeline-era-chip liquid-glass" title={era}>{era}</span>}
         </div>
         <div className="timeline-header-actions">
           <div className="timeline-year-filters" role="group" aria-label={t("年份筛选")}
-            data-invalid={Boolean(yearFilterError)}>
+            data-invalid={Boolean(yearFilterError)} data-active={hasYearFilter}>
             <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
             <input
               ref={startInput}
@@ -175,15 +187,11 @@ export default function TimelineView({
             />
             <button type="button" className="icon-button timeline-year-clear" title={t("清空年份筛选")}
               aria-label={t("清空年份筛选")} disabled={!start && !end}
-              onClick={() => {
-                setStart("");
-                setEnd("");
-                startInput.current?.focus();
-              }}>
+              onClick={clearYears}>
               <X size={14} aria-hidden="true" />
             </button>
           </div>
-          <div className="view-filter timeline-type-filter liquid-glass">
+          <div className="view-filter timeline-type-filter liquid-glass" data-active={!!typeId}>
             <Filter size={14} aria-hidden="true" />
             <Dropdown
               label={language === "en" ? "Filter timeline by type" : "筛选时间线类型"}
@@ -301,111 +309,88 @@ export default function TimelineView({
         </ElasticScroll>}
       </ViewFade>
       </AnimatePresence>
-      <AnimatePresence>
-        {contextMenu && (
-          <motion.div
-            className="context-menu glass-menu"
-            role="menu"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            {...glassSlide(4)}
-            transition={animation}
-            onPointerDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => event.preventDefault()}
-          >
-            {mode === "list" && (
-              <button role="menuitem" autoFocus onClick={() => {
-                setSelectedEvent(contextMenu.event);
-                setContextMenu(null);
-              }}>
-                <CalendarDays size={14} />
-                {t("事件详情")}
-              </button>
-            )}
-            <button
-              role="menuitem"
-              onClick={() => {
-                const entityId = contextMenu.event.entity_id;
-                setContextMenu(null);
-                onRelatedGraph(entityId);
-              }}
-            >
-              <Network size={14} />
-              {translate(language, "关联图谱")}
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
       {modalHost && createPortal(<>
-      <AnimatePresence>
-        {selectedEvent && (
-          <motion.div
-            className="modal-scrim timeline-event-scrim timeline-event-overlay"
-            {...glassFade}
-            transition={{ duration: motionEnabled ? 0.1 : 0, ease: "easeOut" }}
-            onMouseDown={() => setSelectedEvent(null)}
-          />
-        )}
-      </AnimatePresence>
-      {selectedEvent && (
-        <div className="modal-scrim timeline-event-scrim timeline-event-shell">
-          <section
-              className="timeline-event-dialog"
-              role="dialog"
-              aria-modal="true"
-              aria-label={selectedEvent.label || translate(language, "时间线事件详情")}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setSelectedEvent(null);
-              }}
+        <AnimatePresence>
+          {contextMenu && (
+            <motion.div
+              className="context-menu glass-menu"
+              role="menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              {...menuReveal(motionEnabled)}
+              onPointerDown={(event) => event.stopPropagation()}
+              onContextMenu={(event) => event.preventDefault()}
             >
-              <Glass className="timeline-event-glass optical-overlay" aria-hidden="true" />
-              <motion.div className="timeline-event-content"
-                initial={motionEnabled ? { opacity: 0, y: 4 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: motionEnabled ? 0.12 : 0, ease: "easeOut" }}>
-              <header>
-                <div>
-                  <span className="section-kicker">{era}{translate(language, "纪年")} · {translate(language, "事件详情")}</span>
-                  <h2>{selectedEvent.label || selectedEvent.date_kind}</h2>
+              {mode === "list" && (
+                <button role="menuitem" autoFocus onClick={() => {
+                  setSelectedEvent(contextMenu.event);
+                  setContextMenu(null);
+                }}>
+                  <CalendarDays size={14} />
+                  {t("事件详情")}
+                </button>
+              )}
+              <button
+                role="menuitem"
+                autoFocus={mode !== "list"}
+                onClick={() => {
+                  const entityId = contextMenu.event.entity_id;
+                  setContextMenu(null);
+                  onRelatedGraph(entityId);
+                }}
+              >
+                <Network size={14} />
+                {t("关联图谱")}
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
+          {selectedEvent && (
+            <motion.div className="modal-scrim timeline-event-scrim"
+              {...glassFade} transition={animation} onMouseDown={() => setSelectedEvent(null)}>
+              <motion.section {...eventModal} className="timeline-event-dialog"
+                aria-labelledby="timeline-event-title"
+                {...glassSlide(6)} transition={animation}
+                onMouseDown={(event) => event.stopPropagation()}>
+                <Glass className="timeline-event-glass optical-overlay" aria-hidden="true" />
+                <div className="timeline-event-content">
+                  <header>
+                    <div>
+                      <span className="section-kicker">{t("事件详情")}</span>
+                      <h2 id="timeline-event-title" title={selectedEvent.label || selectedEvent.date_kind}>
+                        {selectedEvent.label || selectedEvent.date_kind}
+                      </h2>
+                    </div>
+                    <button className="icon-button" data-initial-focus title={t("关闭")} aria-label={t("事件详情关闭")}
+                      onClick={() => setSelectedEvent(null)}>
+                      <X size={16} />
+                    </button>
+                  </header>
+                  <div className="timeline-event-body" tabIndex={0}>
+                    <div className="timeline-event-meta">
+                      <span><CalendarDays size={14} />{formatWorldDate(selectedEvent, era, language)}</span>
+                      <span><i style={{ background: colors.get(selectedEvent.entity_id) ?? "var(--accent)" }} />
+                        {selectedEvent.name} · {names.get(selectedEvent.type_id) ?? t("词条")}
+                      </span>
+                    </div>
+                    <p className="timeline-event-description">
+                      {selectedEvent.description?.trim() || t("暂无事件说明")}
+                    </p>
+                  </div>
+                  <footer>
+                    <button className="primary-button" onClick={() => {
+                      setSelectedEvent(null);
+                      onSelect(selectedEvent.entity_id);
+                    }}>
+                      <ExternalLink size={14} />
+                      {t("打开关联词条")}
+                    </button>
+                  </footer>
                 </div>
-                <button
-                  className="icon-button"
-                  autoFocus
-                  title={translate(language, "关闭")}
-                  onClick={() => setSelectedEvent(null)}
-                >
-                  <X size={15} />
-                </button>
-              </header>
-              <div className="timeline-event-meta">
-                <CalendarDays size={14} />
-                {formatWorldDate(selectedEvent, era, language)}
-                <span>·</span>
-                <span>{selectedEvent.name}</span>
-                <span>·</span>
-                <span>
-                  {names.get(selectedEvent.type_id) ?? t("词条")}
-                </span>
-              </div>
-              <p className="timeline-event-description">
-                {selectedEvent.description?.trim() || translate(language, "暂无事件说明")}
-              </p>
-              <footer>
-                <button
-                  className="primary-button"
-                  onClick={() => {
-                    const entityId = selectedEvent.entity_id;
-                    setSelectedEvent(null);
-                    onSelect(entityId);
-                  }}
-                >
-                  <ExternalLink size={14} />
-                  {translate(language, "打开关联词条")}
-                </button>
-              </footer>
-              </motion.div>
-          </section>
-        </div>
-      )}
+              </motion.section>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </>, modalHost)}
     </div>
   );

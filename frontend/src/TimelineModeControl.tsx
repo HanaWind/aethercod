@@ -37,11 +37,13 @@ export function TimelineModeControl({ mode, onChange, language, label }: {
       <span className="timeline-mode-thumb" aria-hidden="true" />
       {timelineModes.map(({ value, label: title }) => {
         const Icon = icons[value];
+        const text = translate(language, title);
         return (
-          <label className="timeline-mode-option" key={value}>
-            <input type="radio" name={name} value={value} checked={mode === value} onChange={() => onChange(value)} />
+          <label className="timeline-mode-option" key={value} title={text}>
+            <input type="radio" name={name} value={value} aria-label={text}
+              checked={mode === value} onChange={() => onChange(value)} />
             <Icon size={14} aria-hidden="true" />
-            <span>{translate(language, title)}</span>
+            <span>{text}</span>
           </label>
         );
       })}

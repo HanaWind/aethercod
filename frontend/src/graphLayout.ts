@@ -158,7 +158,8 @@ function pack(groups: PositionedNode[][], degrees: Degrees, gap: number, aspect 
   });
 }
 
-function radialLayout(center: GraphNode, rings: GraphNode[][], neighbors: ReturnType<typeof neighborsById>, degrees: Degrees) {
+function radialLayout(center: GraphNode, rings: GraphNode[][], neighbors: ReturnType<typeof neighborsById>,
+  degrees: Degrees, firstRingRadius = 0) {
   const origin = { ...center, x: 0, y: 0 };
   const positions = [origin];
   const angles = new Map([[center.id, 0]]);
@@ -178,7 +179,7 @@ function radialLayout(center: GraphNode, rings: GraphNode[][], neighbors: Return
       ring.reduce((sum, node, index) => sum + Math.sin((angles.get(parents.get(node.id) ?? center.id) ?? 0) - index * step), 0),
       ring.reduce((sum, node, index) => sum + Math.cos((angles.get(parents.get(node.id) ?? center.id) ?? 0) - index * step), 0),
     );
-    radius = Math.max(radius + 68, ring.length * 20);
+    radius = Math.max(firstRingRadius, radius + 68, ring.length * 20);
     for (;; radius += 12) {
       const trial = occupiedSpace(degrees);
       const placed = ring.map((node, index) => {
@@ -211,7 +212,10 @@ export function layoutLocalSectors(nodes: GraphNode[], edges: Edges, centerId: s
     const distance = distances.get(node.id);
     if (distance) (rings[distance - 1] ??= []).push(node);
   }
-  return radialLayout(center, rings.filter(Boolean), neighbors, degrees);
+  // A local graph displays relation names even when zoomed out. Leave room
+  // between the center card and its first neighbors for these labels.
+  const firstRingRadius = 2 * (nodeRadius(center.name) * degreeScale(degrees.get(center.id) ?? 0) * HOVER_SCALE + 60);
+  return radialLayout(center, rings.filter(Boolean), neighbors, degrees, firstRingRadius);
 }
 
 export function layoutGlobalConcentric(nodes: GraphNode[], edges: Edges, degrees: Degrees) {

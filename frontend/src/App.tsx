@@ -1,16 +1,16 @@
+import SidebarToggle from "./SidebarToggle";
 import { modalOpen, useModal } from "./useModal";
 import { ActionDialogProvider, useActionDialog } from "./ActionDialog";
 import { Glass } from "glisse";
-import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion } from "framer-motion";
 import {
   BookOpen,
   CalendarDays,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
-  CircleHelp,
-  Command,
+  AlignLeft,
+  ListTree,
   Ellipsis,
   FilePlus2,
   FolderOpen,
@@ -26,7 +26,6 @@ import {
   PanelRightOpen,
   Pencil,
   Plus,
-  Search,
   Save,
   Star,
   Settings2,
@@ -61,6 +60,7 @@ import LiquidToggle from "./LiquidToggle";
 import { formatWorldDate } from "./worldDate";
 import GraphView from "./GraphView";
 import SettingsView from "./SettingsView";
+import StatusToasts, { draftIssue, type StatusNotice } from "./StatusToasts";
 import LibraryGooMenu, { type LibraryAction } from "./LibraryGooMenu";
 import TimelineView from "./TimelineView";
 import ViewFade, { pageFade } from "./ViewFade";
@@ -68,6 +68,7 @@ import WeightWave from "./WeightWave";
 import { readTimelineMode, timelineModeKey, type TimelineMode } from "./timelinePreferences";
 import ElasticScroll from "./ElasticScroll";
 import { propertyLayout } from "./propertyLayout";
+import EntrySearch from "./EntrySearch";
 import TypeIconPicker, { getTypeIcon } from "./TypeIconPicker";
 import brandMark from "../../src/aethercod/resources/aethercod-mark.svg";
 import { displayFieldName, displayFieldValue, displayTypeName, translate, type Language } from "./i18n";
@@ -130,6 +131,9 @@ function TypeIcon({ type, size = 15 }: { type: EntityType; size?: number }) {
   return <Icon size={size} strokeWidth={1.7} />;
 }
 
+const compactWindow = window.matchMedia("(max-width: 900px)");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
 function App() {
   const [language, setLanguage] = useState<Language>(() =>
     localStorage.getItem("aethercod-language") === "en" ? "en" : "zh",
@@ -138,7 +142,12 @@ function App() {
     () => localStorage.getItem("aethercod-transitions") !== "off",
   );
   const [timelineMode, setTimelineMode] = useState(readTimelineMode);
-  const prefersReducedMotion = useReducedMotion();
+  const [prefersReducedMotion, setReducedMotion] = useState(reducedMotion.matches);
+  useEffect(() => {
+    const sync = () => setReducedMotion(reducedMotion.matches);
+    reducedMotion.addEventListener("change", sync);
+    return () => reducedMotion.removeEventListener("change", sync);
+  }, []);
   const motionEnabled = transitionsEnabled && !prefersReducedMotion;
 
   useLayoutEffect(() => {
@@ -240,21 +249,19 @@ function Workspace({
   const movingWindow = useRef(false);
   const [saving, setSaving] = useState(false);
   const [changingReadOnly, setChangingReadOnly] = useState(false);
-  const [statusToast, setStatusToast] = useState<{
-    message: string;
-    kind: "success" | "error";
-    key: number;
-  } | null>(null);
+  const [statusToast, setStatusToast] = useState<StatusNotice | null>(null);
+  const showStatusToast = useCallback((message: string, kind: StatusNotice["kind"]) => {
+    setStatusToast({ message, kind });
+  }, []);
+  const reportError = useCallback((message: string) => showStatusToast(message, "error"), [showStatusToast]);
   const [intervalSaveCycle, setIntervalSaveCycle] = useState(0);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => !compactWindow.matches);
   const libraryTrigger = useRef<HTMLButtonElement>(null);
   const [gooPoint, setGooPoint] = useState<{ x: number; y: number } | null>(null);
   const closeGooMenu = useCallback(() => setGooPoint(null), []);
   useEffect(() => { closeGooMenu(); }, [sidebarOpen, state.project?.path, closeGooMenu]);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => !compactWindow.matches);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteQuery, setPaletteQuery] = useState("");
-  const [paletteIndex, setPaletteIndex] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [typeCreateOpen, setTypeCreateOpen] = useState(false);
   const [typeCreateValues, setTypeCreateValues] = useState({
@@ -270,8 +277,6 @@ function Workspace({
     author: "",
     description: "",
   });
-  const [error, setError] = useState("");
-  const [paletteNoMatch, setPaletteNoMatch] = useState(false);
   const [globalTimeline, setGlobalTimeline] = useState<TimelineEntry[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -282,7 +287,9 @@ function Workspace({
   const [relatedGraphId, setRelatedGraphId] = useState("");
   const graphCenterId = relatedGraphId || (graphFilterIds.length === 1 ? graphFilterIds[0] : "");
   const sidebarSelectedId = activeView === "graph" ? graphCenterId : selectedId;
+  const contextPanel = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<{
+    anchor: HTMLElement;
     kind: "type" | "entity" | "library";
     id: string;
     x: number;
@@ -318,11 +325,9 @@ function Workspace({
   const onSettingsDirtyChange = useCallback((value: boolean) => {
     settingsDirty.current = value;
   }, []);
-  const paletteList = useRef<HTMLDivElement>(null);
   const entryHeading = useRef<HTMLDivElement>(null);
   const propertiesPanel = useRef<HTMLDivElement>(null);
   const propertyPlaceholder = useRef({ heading: 0, panel: 0 });
-  const statusToastTimer = useRef<number | undefined>(undefined);
   const themeTransitionTimer = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
@@ -334,22 +339,18 @@ function Workspace({
   useEffect(() => () => window.clearTimeout(themeTransitionTimer.current), []);
 
   useEffect(() => {
-    const showStartupError = (event: Event) => {
-      const error = event as CustomEvent<string>;
-      window.dispatchEvent(new CustomEvent("aethercod:show-error", { detail: error.detail }));
-    };
+    const showStartupError = (event: Event) => reportError((event as CustomEvent<string>).detail);
     window.addEventListener("aethercod:startup-error", showStartupError);
+    window.addEventListener("aethercod:show-error", showStartupError);
     if (window.__aethercodStartupError) {
-      window.dispatchEvent(new CustomEvent("aethercod:show-error", { detail: window.__aethercodStartupError }));
+      reportError(window.__aethercodStartupError);
       delete window.__aethercodStartupError;
     }
-    return () => window.removeEventListener("aethercod:startup-error", showStartupError);
-  }, []);
-
-  useEffect(
-    () => () => window.clearTimeout(statusToastTimer.current),
-    [],
-  );
+    return () => {
+      window.removeEventListener("aethercod:startup-error", showStartupError);
+      window.removeEventListener("aethercod:show-error", showStartupError);
+    };
+  }, [reportError]);
 
   const refreshWindowState = useCallback(async () => {
     const api = desktopApi();
@@ -382,14 +383,26 @@ function Workspace({
     };
   }, [refreshWindowState]);
 
+  // In a compact window, reserve enough room to read the document.
   useEffect(() => {
-    const resize = () => {
-      if (window.innerWidth < 900) setSidebarOpen(false);
+    const compact = () => {
+      if (compactWindow.matches) {
+        setSidebarOpen(false);
+        setInspectorOpen(false);
+      }
     };
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
+    compactWindow.addEventListener("change", compact);
+    return () => compactWindow.removeEventListener("change", compact);
   }, []);
+
+  const toggleSidebar = () => {
+    if (compactWindow.matches && !sidebarOpen) setInspectorOpen(false);
+    setSidebarOpen(!sidebarOpen);
+  };
+  const toggleInspector = () => {
+    if (compactWindow.matches && !inspectorOpen) setSidebarOpen(false);
+    setInspectorOpen(!inspectorOpen);
+  };
 
   const closeTypeCreate = useCallback(() => {
     typeCreateSession.current += 1;
@@ -429,9 +442,11 @@ function Workspace({
   const syncState = useCallback((next: ProjectState) => {
     setState(next);
     const path = next.project?.path;
-    if (path !== projectPath.current || !next.project) {
+    const changed = path !== projectPath.current;
+    if (changed || !next.project) {
       projectPath.current = path;
       pendingDrafts.current.clear();
+      if (changed) setStatusToast(null);
       pendingSaves.current.clear();
       setDirty(false);
       setOpenTypeIds({});
@@ -451,24 +466,18 @@ function Workspace({
       api
         .get_state()
         .then(syncState)
-        .catch((reason: Error) => setError(reason.message));
+        .catch((reason: Error) => reportError(reason.message));
       return;
     }
     const onReady = () => {
       desktopApi()
         ?.get_state()
         .then(syncState)
-        .catch((reason: Error) => setError(reason.message));
+        .catch((reason: Error) => reportError(reason.message));
     };
     window.addEventListener("pywebviewready", onReady, { once: true });
     return () => window.removeEventListener("pywebviewready", onReady);
-  }, [syncState]);
-
-  useEffect(() => {
-    const showStartupError = (event: Event) => setError((event as CustomEvent<string>).detail);
-    window.addEventListener("aethercod:show-error", showStartupError);
-    return () => window.removeEventListener("aethercod:show-error", showStartupError);
-  }, []);
+  }, [syncState, reportError]);
 
   const loadEntity = useCallback(async (id: string, reveal = true) => {
     const api = desktopApi();
@@ -481,7 +490,6 @@ function Workspace({
         setRelationPreview(null);
       }
       setActiveView("entries");
-      setError("");
     } else if (id !== selectedEntryId.current) {
       return;
     }
@@ -505,9 +513,9 @@ function Workspace({
     } catch (reason) {
       if (!isCurrent()) return;
       setLoadingEntry(false);
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
-  }, [changeSelection]);
+  }, [changeSelection, reportError]);
 
   const flushDraft = useCallback(async () => {
     const api = desktopApi();
@@ -519,6 +527,7 @@ function Workspace({
         { entity: Entity; version: number },
       ];
       if (!pendingSaves.current.has(entityId)) {
+        if (draftIssue(change.entity)) return false;
         const path = projectPath.current;
         setSaving(true);
         const promise = api
@@ -538,7 +547,6 @@ function Workspace({
               setDirty(pendingDrafts.current.size > 0);
             }
             if (selectedEntryId.current === saved.id) {
-              setError("");
               void loadEntity(saved.id, false);
             }
           })
@@ -558,12 +566,12 @@ function Workspace({
           pendingDrafts.current.get(entityId)?.version !== attempt.version
         )
           continue;
-        setError(reason instanceof Error ? reason.message : String(reason));
+        reportError(reason instanceof Error ? reason.message : String(reason));
         return false;
       }
     }
     return true;
-  }, [loadEntity]);
+  }, [loadEntity, reportError]);
 
   const requestClose = useCallback(async (target: "project" | "window") => {
     const api = desktopApi();
@@ -591,29 +599,20 @@ function Workspace({
         windowClosing = true;
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (!windowClosing) {
         closeInProgress.current = false;
         setClosing(false);
       }
     }
-  }, [actionDialog, language, syncState]);
+  }, [actionDialog, language, syncState, reportError]);
 
   useLayoutEffect(() => {
     const closeWindow = () => void requestClose("window");
     window.addEventListener("aethercod:close-request", closeWindow);
     return () => window.removeEventListener("aethercod:close-request", closeWindow);
   }, [requestClose]);
-
-  const showStatusToast = useCallback(
-    (message: string, kind: "success" | "error") => {
-      window.clearTimeout(statusToastTimer.current);
-      setStatusToast({ message: translate(language, message), kind, key: Date.now() });
-      statusToastTimer.current = window.setTimeout(() => setStatusToast(null), 3000);
-    },
-    [language],
-  );
 
   const manualSave = useCallback(async () => {
     if (!state.project || !state.writable) return;
@@ -622,9 +621,6 @@ function Workspace({
       showStatusToast("已保存至本地资料库", "success");
     }
   }, [flushDraft, showStatusToast, state.project, state.writable]);
-
-  const showIssueToast = (message: string) =>
-    showStatusToast(message, "error");
 
   const navigateTo = async (view: WorkspaceView) => {
     setContextMenu(null);
@@ -635,7 +631,7 @@ function Workspace({
       if (view === "timeline") setGlobalTimeline(await api.get_timeline());
       if (view === "graph") setGraph(await api.get_graph());
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -680,7 +676,7 @@ function Workspace({
       showStatusToast(next.read_only ? "已切换至只读模式" : "已切换至编辑模式", "success");
       return enabled ? next.read_only : next.writable;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
       return false;
     } finally {
       modeChange.current = false;
@@ -695,7 +691,7 @@ function Workspace({
       await api.restore_entity_version(draft.id, version);
       await refreshProject();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -744,9 +740,9 @@ function Workspace({
         updateDraft((current) => ({ ...current, is_favorite: false }));
         pendingDrafts.current.delete(entityId);
       }
-      showStatusToast(translate(language, "已移出收藏夹"), "success");
+      showStatusToast("已移出收藏夹", "success");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -754,7 +750,7 @@ function Workspace({
     try {
       await desktopApi()?.export_json();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -769,7 +765,7 @@ function Workspace({
       const id = selectedEntryId.current;
       if (id) await loadEntity(id, false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -780,23 +776,54 @@ function Workspace({
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    const bounds = event.currentTarget.getBoundingClientRect();
-    setContextMenu((current) =>
-      current?.kind === kind && current.id === id
-        ? null
-        : {
-            kind,
-            id,
-            x: Math.min(
-              event.type === "contextmenu" ? event.clientX : bounds.left,
-              window.innerWidth - 205,
-            ),
-            y: Math.min(
-              event.type === "contextmenu" ? event.clientY : bounds.bottom + 4,
-              window.innerHeight - 155,
-            ),
-          },
-    );
+    const anchor = event.currentTarget as HTMLElement;
+    const bounds = anchor.getBoundingClientRect();
+    const pointer = event.type === "contextmenu" && (event.clientX || event.clientY);
+    const x = pointer ? event.clientX : bounds.left;
+    const y = pointer ? event.clientY : bounds.bottom + 5;
+    setContextMenu(current => current?.kind === kind && current.id === id
+      ? null
+      : { kind, id, anchor, x, y });
+  };
+
+  useLayoutEffect(() => {
+    const panel = contextPanel.current;
+    if (!contextMenu || !panel) return;
+    const { x, y, anchor } = contextMenu;
+    // The translated labels and enabled actions determine the actual popup size.
+    panel.style.left = Math.max(8, Math.min(x, innerWidth - panel.offsetWidth - 8)) + "px";
+    panel.style.top = Math.max(8, Math.min(y, innerHeight - panel.offsetHeight - 8)) + "px";
+    panel.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+
+    const close = () => setContextMenu(null);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.contains(anchor)) close();
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+      if (panel.contains(document.activeElement))
+        anchor.closest("button")?.focus({ preventScroll: true });
+    };
+  }, [contextMenu]);
+
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Tab" || event.key === "Escape") {
+      event.preventDefault();
+      contextMenu?.anchor.focus({ preventScroll: true });
+      setContextMenu(null);
+      return;
+    }
+    if (!items.length) return;
+    const next: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 };
+    if (Object.hasOwn(next, event.key)) {
+      event.preventDefault();
+      items[(next[event.key] + items.length) % items.length].focus();
+    }
   };
 
   const renameType = async (typeId: string) => {
@@ -812,7 +839,7 @@ function Workspace({
       await desktopApi()?.update_type(type.id, name, type.icon);
       await refreshProject();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -848,10 +875,10 @@ function Workspace({
           setSettingsTypeId(created.id);
           void navigateTo("settings");
         }
-        void refreshProject().catch((reason: Error) => setError(reason.message));
+        void refreshProject().catch((reason: Error) => reportError(reason.message));
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       typeCreateInFlight.current = false;
       setTypeCreateSubmitting(false);
@@ -865,7 +892,7 @@ function Workspace({
       type.is_builtin ||
       (await actionDialog({
         title: translate(language, "删除类型"),
-        message: `${translate(language, "删除类型确认前缀")}${displayTypeName(language, type)}${translate(language, "删除类型确认后缀")}`,
+        message: language === "en" ? `Delete “${displayTypeName(language, type)}”?` : `确定删除类型“${type.name}”吗？`,
         confirmLabel: translate(language, "删除"),
         danger: true,
       })) === null
@@ -876,7 +903,7 @@ function Workspace({
       setActiveTypeId("");
       await refreshProject();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -902,7 +929,7 @@ function Workspace({
         void loadEntity(saved.id, false);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -948,10 +975,10 @@ function Workspace({
       }
       if (usesShortcut && shortcut === "k") {
         event.preventDefault();
-        setPaletteOpen(true);
-        setPaletteQuery("");
-        setPaletteIndex(0);
-        setPaletteNoMatch(false);
+        setContextMenu(null);
+        closeGooMenu();
+        if (paletteOpen) document.querySelector<HTMLInputElement>(".entry-search input, .command-palette input")?.focus();
+        else setPaletteOpen(true);
       } else if (usesShortcut && shortcut === "s") {
         event.preventDefault();
         void manualSave();
@@ -965,46 +992,10 @@ function Workspace({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, draft, manualSave, state.project, toggleFavorite]);
+  }, [activeView, closeGooMenu, draft, manualSave, paletteOpen, state.project, toggleFavorite]);
 
-  const paletteModal = useModal<HTMLDivElement>(paletteOpen, () => setPaletteOpen(false));
   const typeModal = useModal<HTMLFormElement>(typeCreateOpen, closeTypeCreate);
   const projectModal = useModal<HTMLFormElement>(createOpen, () => setCreateOpen(false));
-
-  const paletteItems = useMemo(() => {
-    const normalized = paletteQuery.trim().toLocaleLowerCase();
-    return state.entities.filter(
-      (item) =>
-        !normalized ||
-        `${item.name} ${item.summary}`.toLocaleLowerCase().includes(normalized),
-    );
-  }, [paletteQuery, state.entities]);
-
-  const visibleItems = paletteItems.slice(0, 12);
-  const activeIndex = Math.min(paletteIndex, visibleItems.length - 1);
-  useLayoutEffect(() => {
-    if (paletteOpen && activeIndex >= 0)
-      paletteList.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, paletteOpen, paletteQuery]);
-
-  const onPaletteKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (visibleItems.length) setPaletteIndex(Math.min(activeIndex + 1, visibleItems.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setPaletteIndex(Math.max(activeIndex - 1, 0));
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      if (visibleItems[activeIndex]) {
-        void selectEntity(visibleItems[activeIndex]);
-        setPaletteOpen(false);
-      } else {
-        setPaletteNoMatch(true);
-      }
-    }
-  };
 
   const updateDraft = (update: (current: Entity) => Entity) => {
     const current = (draft && pendingDrafts.current.get(draft.id)?.entity) ?? draft;
@@ -1033,7 +1024,7 @@ function Workspace({
     try {
       setWindowMaximized(await api.window_action(action));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       windowActionPending.current = false;
     }
@@ -1045,10 +1036,9 @@ function Workspace({
       const next = await desktopApi()?.open_project(path ?? "");
       if (next) {
         syncState(next);
-        setError("");
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1066,7 +1056,7 @@ function Workspace({
     event.preventDefault();
     const eraName = createValues.era_name.trim();
     if (!eraName) {
-      setError(translate(language, "纪年法名称不能为空"));
+      reportError(translate(language, "纪年法名称不能为空"));
       return;
     }
     if (!(await flushDraft())) return;
@@ -1081,10 +1071,9 @@ function Workspace({
       if (next) {
         syncState(next);
         setCreateOpen(false);
-        setError("");
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1100,12 +1089,6 @@ function Workspace({
       const entity = await api.create_entity(type.id);
       if (projectPath.current !== path) return;
       entity.name = `未命名${type.name}`;
-      const missingRequired = entity.fields?.some(
-        (field) =>
-          field.required &&
-          (entity.custom_fields[field.name] === undefined ||
-            entity.custom_fields[field.name] === ""),
-      );
       if (selectedEntryId.current !== previouslySelected) return;
       const version = ++revisionRef.current;
       setRevision(version);
@@ -1115,9 +1098,8 @@ function Workspace({
       setOpenTypeIds((types) => ({ ...types, [entity.type_id]: true }));
       setActiveView("entries");
       setDirty(true);
-      if (missingRequired) setError(translate(language, "请填写必填属性后保存词条"));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1166,7 +1148,7 @@ function Workspace({
         await loadEntity(draft.id, false);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1177,7 +1159,7 @@ function Workspace({
       !relation ||
       (await actionDialog({
         title: translate(language, "删除关联"),
-        message: `${translate(language, "删除关联确认")}${relation.other_name}?`,
+        message: language === "en" ? `Remove the link to “${relation.other_name}”?` : `确定移除与“${relation.other_name}”的关联吗？`,
         confirmLabel: translate(language, "删除关联"),
         danger: true,
       })) === null
@@ -1187,7 +1169,7 @@ function Workspace({
       await desktopApi()?.delete_relation(relationId);
       await loadEntity(draft.id, false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1217,7 +1199,7 @@ function Workspace({
       if (activeView === "graph")
         setGraph((await desktopApi()?.get_graph()) ?? { nodes: [], edges: [] });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -1266,12 +1248,21 @@ function Workspace({
         setGlobalTimeline(await api.get_timeline());
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      reportError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
-  const typeById = (id: string) => state.types.find((type) => type.id === id);
-  const reportError = useCallback((message: string) => setError(message), []);
+  const typesById = useMemo(() => new Map(state.types.map(type => [type.id, type])), [state.types]);
+  const entriesByType = useMemo(() => {
+    const groups = new Map<string, EntitySummary[]>();
+    for (const entity of state.entities) {
+      const entries = groups.get(entity.type_id);
+      if (entries) entries.push(entity);
+      else groups.set(entity.type_id, [entity]);
+    }
+    return groups;
+  }, [state.entities]);
+  const favorites = useMemo(() => state.entities.filter(entity => entity.is_favorite), [state.entities]);
   const properties = draft ? propertyLayout(draft) : null;
   const visibleProperty = (field: FieldDefinition) => state.writable || hasPropertyValue(draft?.custom_fields[field.name]);
   const entryProperties = properties ? [...properties.fields, ...properties.additional] : [];
@@ -1286,7 +1277,7 @@ function Workspace({
       language={language}
       disabled={!state.writable}
       entities={state.entities}
-      onIssue={showIssueToast}
+      onIssue={reportError}
       allowEmpty={draft?.type_id !== "place" || field.name !== "地点类别"}
       onChange={(value) =>
         updateDraft((current) => ({
@@ -1296,6 +1287,12 @@ function Workspace({
       }
     />
   );
+  // A draft may still block saving after the user navigates to a different entry.
+  let issue = "";
+  for (const { entity } of pendingDrafts.current.values()) {
+    issue = draftIssue(entity);
+    if (issue) break;
+  }
   const libraryActions: LibraryAction[] = [
     { label: translate(language, "打开资料库"), icon: FolderOpen, run: () => void openProject() },
     { label: translate(language, "新建资料库"), icon: FilePlus2, run: () => setCreateOpen(true) },
@@ -1356,7 +1353,7 @@ function Workspace({
                 await api.move_window(point.x, point.y);
               }
             } catch (error) {
-              setError(error instanceof Error ? error.message : String(error));
+              reportError(error instanceof Error ? error.message : String(error));
               pendingWindowPosition.current = null;
             } finally {
               movingWindow.current = false;
@@ -1378,13 +1375,13 @@ function Workspace({
           {state.project && (
             <>
               <span className="brand-divider" />
-              <span className="title-project">{state.project.name}</span>
+              <span className="title-project" title={state.project.name}>{state.project.name}</span>
             </>
           )}
         </div>
         <div className="titlebar-actions no-drag">
           {state.project && (
-            <div className={`save-indicator ${saving ? "is-saving" : ""}`}>
+            <div className={`save-indicator ${saving ? "is-saving" : dirty ? "is-dirty" : ""}`}>
               <span />
               {translate(language, saving ? "正在同步" : dirty ? "尚未保存" : "已同步至本地库")}
             </div>
@@ -1484,49 +1481,44 @@ function Workspace({
                 aria-expanded={sidebarOpen ? contextMenu?.kind === "library" : Boolean(gooPoint)}
               >
                 <div className="library-icon">
-                  <BookOpen size={16} />
+                  <BookOpen size={18} />
                 </div>
                 <div className="library-copy sidebar-label">
-                  <span className={`muted-label${language === "en" ? " font-bold" : ""}`}>{translate(language, "当前资料库")}</span>
                   <strong>{state.project.name}</strong>
                 </div>
                 <ChevronDown size={15} className="quiet-icon" />
               </button>
-              <button
-                className="search-trigger"
-                title={translate(language, "搜索词条")}
-                aria-label={translate(language, "搜索词条")}
-                onClick={() => {
-                  setPaletteOpen(true);
-                  setPaletteQuery("");
-                }}
-              >
-                <span className="sidebar-nav-icon" aria-hidden="true"><Search size={15} /></span>
-                <span className="sidebar-action-label sidebar-label">{translate(language, "搜索词条")}</span>
-                <kbd className="sidebar-label" aria-hidden="true">
-                  <Command size={11} /> K
-                </kbd>
-              </button>
-              <div className="library-actions" hidden={!sidebarOpen}>
-                <button className="subtle-action" title={translate(language, "打开资料库")} onClick={() => void openProject()}>
-                  <span className="sidebar-nav-icon" aria-hidden="true"><FolderOpen size={14} /></span>
-                  <span className="sidebar-action-label">{translate(language, "打开资料库")}</span>
+              <div className="library-actions" data-searching={paletteOpen}>
+                <button className="subtle-action" inert={!sidebarOpen} title={translate(language, "打开资料库")}
+                  aria-label={translate(language, "打开资料库")} onClick={() => void openProject()}>
+                  <span className="sidebar-nav-icon" aria-hidden="true"><FolderOpen size={15} /></span>
+                  <span className="sidebar-action-label">{translate(language, "打开")}</span>
                 </button>
-                <button className="subtle-action" title={translate(language, "新建资料库")} onClick={() => setCreateOpen(true)}>
-                  <span className="sidebar-nav-icon" aria-hidden="true"><FilePlus2 size={14} /></span>
-                  <span className="sidebar-action-label">{translate(language, "新建资料库")}</span>
+                <button className="subtle-action" inert={!sidebarOpen} title={translate(language, "新建资料库")}
+                  aria-label={translate(language, "新建资料库")} onClick={() => setCreateOpen(true)}>
+                  <span className="sidebar-nav-icon" aria-hidden="true"><FilePlus2 size={15} /></span>
+                  <span className="sidebar-action-label">{translate(language, "新建")}</span>
                 </button>
+                <EntrySearch language={language} entries={state.entities} types={typesById} open={paletteOpen}
+                  collapsed={!sidebarOpen} motionEnabled={motionEnabled} onOpenChange={setPaletteOpen}
+                  onSelect={selectEntity} TypeIcon={TypeIcon} />
               </div>
               <nav className="workspace-nav" aria-label={translate(language, "工作区")}>
                 {workspaceViews.map(({ id, label, icon: Icon }) => {
-                  const title = translate(language, label);
+                  const title = id === "entries" && language === "en" ? "Entries" : translate(language, label);
                   const current = activeView === id;
+                  const count = id === "entries" ? state.entities.length : id === "favorites" ? favorites.length : null;
+                  const description = count === null ? title : `${title} (${count})`;
                   return (
                     <button key={id} className={current ? "active" : ""}
-                      title={title} aria-label={title} aria-current={current ? "page" : undefined}
+                      title={description} aria-label={description} aria-current={current ? "page" : undefined}
                       onClick={() => openWorkspaceView(id)}>
-                      <span className="sidebar-nav-icon" aria-hidden="true"><Icon size={15} /></span>
+                      {current && <motion.span aria-hidden="true" className="workspace-selection"
+                        layoutId={motionEnabled ? "workspace-selection" : undefined}
+                        transition={{ duration: .25, ease: [.22, 1, .36, 1] }} />}
+                      <span className="sidebar-nav-icon" aria-hidden="true"><Icon size={16} /></span>
                       <span className="sidebar-action-label sidebar-label">{title}</span>
+                      {count !== null && <span className="nav-count sidebar-label">{count}</span>}
                     </button>
                   );
                 })}
@@ -1566,9 +1558,7 @@ function Workspace({
               <ElasticScroll className="type-list">
                 <LayoutGroup id="entity-navigation">
                   {state.types.map((type) => {
-                    const entries = state.entities.filter(
-                      (entity) => entity.type_id === type.id,
-                    );
+                    const entries = entriesByType.get(type.id) ?? [];
                     return (
                       <section className="type-section" key={type.id}>
                         <div
@@ -1590,17 +1580,11 @@ function Workspace({
                           >
                             <span className="sidebar-nav-icon" aria-hidden="true"><TypeIcon type={type} size={14} /></span>
                             <span className="sidebar-action-label">{displayTypeName(language, type)}</span>
-                            <span className="type-count">
-                              {
-                                state.entities.filter(
-                                  (entity) => entity.type_id === type.id,
-                                ).length
-                              }
-                            </span>
                             <ChevronRight
                               className="category-chevron"
                               size={12}
                             />
+                            <span className="type-count">{entries.length}</span>
                           </button>
                           <button
                             className="add-type-entry"
@@ -1612,6 +1596,8 @@ function Workspace({
                           </button>
                           <button
                             className="type-more-button"
+                            aria-haspopup="menu"
+                            aria-expanded={contextMenu?.kind === "type" && contextMenu.id === type.id}
                             title={`${displayTypeName(language, type)} ${translate(language, "选项")}`}
                             onClick={(event) =>
                               openContextMenu(event, "type", type.id)
@@ -1628,73 +1614,41 @@ function Workspace({
                                 initial={{ height: 0, opacity: 0 }}
                                 animate={{ height: "auto", opacity: 1 }}
                                 exit={{ height: 0, opacity: 0 }}
-                                transition={{
-                                  type: "spring",
-                                  stiffness: 360,
-                                  damping: 35,
-                                }}
+                                transition={{ duration: .25, ease: [.22, 1, .36, 1] }}
                               >
-                                {entries.map((entity) => (
-                                  <button
-                                    key={entity.id}
-                                    className={`entry-nav ${sidebarSelectedId === entity.id ? "selected" : ""}`}
-                                    title={entity.name}
-                                    onClick={() => {
-                                      if (activeView === "graph") openRelatedGraph(entity.id);
-                                      else void selectEntity(entity);
-                                    }}
-                                    onContextMenu={(event) =>
-                                      openContextMenu(
-                                        event,
-                                        "entity",
-                                        entity.id,
-                                      )
-                                    }
-                                  >
-                                    {sidebarSelectedId === entity.id && (
-                                      <motion.span
-                                        className="entry-active-bg"
-                                        layoutId="entry-active-bg"
-                                        transition={{
-                                          type: "spring",
-                                          stiffness: 480,
-                                          damping: 38,
+                                {entries.map(entity => {
+                                  const current = sidebarSelectedId === entity.id;
+                                  const options = `${entity.name} ${translate(language, "选项")}`;
+                                  return (
+                                    <div className="entry-row" key={entity.id}>
+                                      <button
+                                        className={`entry-nav ${current ? "selected" : ""}`}
+                                        title={entity.name}
+                                        aria-current={current || undefined}
+                                        onClick={() => {
+                                          if (activeView === "graph") openRelatedGraph(entity.id);
+                                          else void selectEntity(entity);
                                         }}
-                                      />
-                                    )}
-                                    {selectedId === entity.id && (
-                                      <motion.span
-                                        className="entry-active-bar"
-                                        layoutId="entry-active-bar"
-                                        transition={{
-                                          type: "spring",
-                                          stiffness: 480,
-                                          damping: 38,
-                                        }}
-                                      />
-                                    )}
-                                    <span
-                                      className="entity-dot"
-                                      style={{ background: entity.color, "--node-color": entity.color } as React.CSSProperties}
-                                    />
-                                    <span className="entry-name">
-                                      {entity.name}
-                                    </span>
-                                    <span
-                                      className="entry-more-button"
-                                      title={`${entity.name} ${translate(language, "选项")}`}
-                                      onClick={(event) =>
-                                        openContextMenu(
-                                          event,
-                                          "entity",
-                                          entity.id,
-                                        )
-                                      }
-                                    >
-                                      <Ellipsis size={14} />
-                                    </span>
-                                  </button>
-                                ))}
+                                        onContextMenu={event => openContextMenu(event, "entity", entity.id)}
+                                      >
+                                        {current && (
+                                          <motion.span className="entry-active-bg" aria-hidden="true"
+                                            layoutId={motionEnabled ? "entry-active-bg" : undefined}
+                                            transition={{ duration: .23, ease: [.22, 1, .36, 1] }} />
+                                        )}
+                                        <span className="entity-dot"
+                                          style={{ background: entity.color, "--node-color": entity.color } as React.CSSProperties} />
+                                        <span className="entry-name">{entity.name}</span>
+                                      </button>
+                                      <button type="button" className="entry-more-button"
+                                        title={options} aria-label={options} aria-haspopup="menu"
+                                        aria-expanded={contextMenu?.kind === "entity" && contextMenu.id === entity.id}
+                                        onClick={event => openContextMenu(event, "entity", entity.id)}>
+                                        <Ellipsis size={14} />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
                               </motion.div>
                             )}
                         </AnimatePresence>
@@ -1710,21 +1664,15 @@ function Workspace({
               </ElasticScroll>
 
               <div className="sidebar-bottom">
-                <div className="library-count">
-                  <span className="status-square" />
-                  {state.entities.length} {translate(language, "词条")}
-                <span className="bottom-separator">·</span>{translate(language, "本地数据库")}
-                </div>
                 <div className="profile-row">
-                  <div className="profile-avatar">
-                    {state.project?.author?.slice(0, 1) || "A"}
+                  <div className="profile-avatar" aria-hidden="true">
+                    {Array.from(state.project.author || "A")[0]}
                   </div>
                   <div className="profile-copy">
-                    <strong>{state.project?.author || "Aethercod"}</strong>
-                    <span>
-                      {state.project ? state.project.era_name : translate(language, "个人工作区")}
-                    </span>
+                    <strong title={state.project.author}>{state.project.author || "Aethercod"}</strong>
+                    <span title={state.project.era_name}>{state.project.era_name}</span>
                   </div>
+                  <span className="library-location">{translate(language, "本地数据库")}</span>
                 </div>
               </div>
             </div>
@@ -1734,29 +1682,21 @@ function Workspace({
         <AnimatePresence key={state.project?.path} mode="wait" initial={false}>
         <ViewFade as="main" key={activeView} className="main-panel" motionEnabled={motionEnabled}
           animation={pageFade}>
-          {state.project && activeView !== "graph" && activeView !== "timeline" && <div className="toolbar">
+          {state.project && (activeView === "entries" || activeView === "favorites") && (
+          <header className="toolbar">
             <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
             <div className="breadcrumb">
-              <button
-                className="icon-button"
-                title={translate(language, sidebarOpen ? "收起侧栏" : "展开侧栏")}
-                aria-expanded={sidebarOpen}
-                aria-controls="workspace-sidebar"
-                onClick={() => setSidebarOpen((open) => !open)}
-              >
-                {sidebarOpen ? (
-                  <ChevronLeft size={16} />
-                ) : (
-                  <ChevronRight size={16} />
-                )}
-              </button>
-                    <span className="crumb-muted">
-                      {activeView === "favorites"
-                            ? translate(language, "收藏夹")
-                            : activeView === "settings"
-                              ? translate(language, "资料库设置")
-                              : (draft?.type ? displayTypeName(language, draft.type) : (language === "en" ? "Library" : "典籍"))}
-                    </span>
+              <SidebarToggle language={language} open={sidebarOpen} onToggle={toggleSidebar} />
+              {activeView === "favorites" ? (
+                <>
+                  <h1>{translate(language, "收藏夹")}</h1>
+                  <span className="heading-count">{favorites.length}</span>
+                </>
+              ) : (
+                <span className="crumb-muted">
+                  {draft?.type ? displayTypeName(language, draft.type) : translate(language, "资料库")}
+                </span>
+              )}
               {activeView === "entries" && draft && (
                 <>
                   <ChevronRight size={13} className="quiet-icon" />
@@ -1770,7 +1710,7 @@ function Workspace({
                 draft &&
                 state.writable && (
                   <button
-                    className="icon-button"
+                    className="icon-button destructive-action"
                     title={translate(language, "删除词条")}
                     onClick={() => void deleteEntity()}
                   >
@@ -1787,36 +1727,35 @@ function Workspace({
                 </button>
               )}
               {activeView === "entries" && draft && (
-                <motion.button
+                <button
                   className={`favorite-toggle ${draft.is_favorite ? "active" : ""}`}
                   title={translate(language, draft.is_favorite ? "取消收藏（Ctrl+D）" : "加入收藏（Ctrl+D）")}
-                  aria-label={draft.is_favorite ? "取消收藏" : "加入收藏"}
+                  aria-label={translate(language, draft.is_favorite ? "取消收藏（Ctrl+D）" : "加入收藏（Ctrl+D）")}
                   aria-pressed={Boolean(draft.is_favorite)}
                   disabled={!state.writable}
-                  whileHover={motionEnabled ? { scale: 1.08 } : undefined}
-                  whileTap={motionEnabled ? { scale: 0.9 } : undefined}
                   onClick={toggleFavorite}
                 >
                   <Star size={16} fill={draft.is_favorite ? "currentColor" : "none"} />
-                </motion.button>
+                </button>
               )}
               {activeView === "entries" && draft && (
-                <motion.button
+                <button
                   className="icon-button entry-graph-action"
                   title={translate(language, "查看当前词条及其直接关联图谱")}
                   aria-label={translate(language, "查看当前词条及其直接关联图谱")}
-                  whileHover={motionEnabled ? { scale: 1.08 } : undefined}
-                  whileTap={motionEnabled ? { scale: 0.9 } : undefined}
                   onClick={openCurrentRelatedGraph}
                 >
                   <Network size={14} />
-                </motion.button>
+                </button>
               )}
               {activeView === "entries" && (
                 <button
                   className="icon-button"
                   title={translate(language, inspectorOpen ? "收起检视栏" : "展开检视栏")}
-                  onClick={() => setInspectorOpen((open) => !open)}
+                  aria-expanded={inspectorOpen}
+                  aria-controls="entry-inspector"
+                  disabled={!draft && !loadingEntry}
+                  onClick={toggleInspector}
                 >
                   {inspectorOpen ? (
                     <PanelRightClose size={16} />
@@ -1826,23 +1765,16 @@ function Workspace({
                 </button>
               )}
             </div>
-          </div>}
-
-          {error && (
-            <div className="error-banner">
-              <CircleHelp size={15} />
-              <span>{error}</span>
-              <button title={translate(language, "关闭提示")} onClick={() => setError("")}>
-                <X size={14} />
-              </button>
-            </div>
-          )}
+          </header>)}
 
           {activeView === "settings" && state.project ? (
             <SettingsView
+              onSaved={() => showStatusToast("保存机制已更新", "success")}
               key={`${state.project.path}-${settingsTab}-${settingsTypeId}`}
               state={state}
               motionEnabled={motionEnabled}
+              sidebarOpen={sidebarOpen}
+              onToggleSidebar={toggleSidebar}
               initialTab={settingsTab}
               initialTypeId={settingsTypeId}
               onProjectUpdated={syncState}
@@ -1868,7 +1800,7 @@ function Workspace({
               onModeChange={onTimelineModeChange}
               motionEnabled={motionEnabled}
               sidebarOpen={sidebarOpen}
-              onToggleSidebar={() => setSidebarOpen((open) => !open)}
+              onToggleSidebar={toggleSidebar}
               onSelect={selectById}
               onRelatedGraph={openRelatedGraph}
             />
@@ -1886,7 +1818,7 @@ function Workspace({
               onFilterChange={setGraphFilterIds}
               onRelatedGraph={openRelatedGraph}
               sidebarOpen={sidebarOpen}
-              onToggleSidebar={() => setSidebarOpen((open) => !open)}
+              onToggleSidebar={toggleSidebar}
               onShowFullGraph={() => {
                 setRelatedGraphId("");
                 setGraphFilterIds([]);
@@ -1900,40 +1832,23 @@ function Workspace({
           ) : activeView === "favorites" && state.project ? (
             <ElasticScroll className="favorites-page-scroll">
               <section className="favorites-page">
-                <header className="view-header">
-                  <div>
-                    <h1>{translate(language, "收藏夹")}</h1>
-                  </div>
-                  <span className="heading-count">
-                    {state.entities.filter((entity) => entity.is_favorite).length}
-                  </span>
-                </header>
-                <div className="favorites-list" data-motion={motionEnabled}>
-                  {state.entities.filter((entity) => entity.is_favorite).map((entity) => (
-                    <article
+                <div className="favorites-list">
+                  <AnimatePresence initial={false} mode="popLayout">
+                  {favorites.map(entity => {
+                    const type = typesById.get(entity.type_id);
+                    return (
+                    <motion.article
                       className="favorite-card"
                       key={entity.id}
+                      layout={motionEnabled ? "position" : false}
+                      exit={motionEnabled ? { opacity: 0, scale: .96 } : undefined}
+                      transition={{ duration: .18, ease: [.22, 1, .36, 1] }}
                       style={{ "--favorite-color": entity.color } as React.CSSProperties}
-                      onMouseMove={(event) => {
-                        if (!motionEnabled) return;
-                        const bounds = event.currentTarget.getBoundingClientRect();
-                        const nx = Math.max(-1, Math.min(1, 2 * (event.clientX - bounds.left) / bounds.width - 1));
-                        const ny = Math.max(-1, Math.min(1, 2 * (event.clientY - bounds.top) / bounds.height - 1));
-                        event.currentTarget.style.setProperty("--favorite-tilt-x", String(-ny * 4) + "deg");
-                        event.currentTarget.style.setProperty("--favorite-tilt-y", String(nx * 4) + "deg");
-                        event.currentTarget.style.setProperty("--favorite-glare-x", String((nx + 1) * 50) + "%");
-                        event.currentTarget.style.setProperty("--favorite-glare-y", String((ny + 1) * 50) + "%");
-                      }}
-                      onMouseLeave={(event) => {
-                        event.currentTarget.style.removeProperty("--favorite-tilt-x");
-                        event.currentTarget.style.removeProperty("--favorite-tilt-y");
-                      }}
                     >
-                      <span className="favorite-card-glare" aria-hidden="true" />
                       <header className="favorite-card-header">
                         <span className="favorite-type-badge">
                           <span className="entity-dot" style={{ background: entity.color }} />
-                          {typeById(entity.type_id) ? displayTypeName(language, typeById(entity.type_id)!) : translate(language, "词条")}
+                          {type ? displayTypeName(language, type) : translate(language, "词条")}
                         </span>
                         <button type="button" className="favorite-card-remove icon-button compact"
                           title={translate(language, "移出收藏夹")} aria-label={translate(language, "移出收藏夹")}
@@ -1947,10 +1862,12 @@ function Workspace({
                         {entity.summary && <span>{entity.summary}</span>}
                         <ChevronRight size={15} />
                       </button>
-                    </article>
-                  ))}
+                    </motion.article>
+                    );
+                  })}
+                  </AnimatePresence>
                 </div>
-                {!state.entities.some((entity) => entity.is_favorite) && (
+                {!favorites.length && (
                   <div className="empty-view favorites-empty">
                     <Star size={22} />
                     <strong>{translate(language, "收藏夹为空")}</strong>
@@ -1967,12 +1884,12 @@ function Workspace({
               <p>{translate(language, "从本地资料库继续构建你的世界观。")}</p>
               <div className="welcome-actions">
                 <Glass className="startup-action optical-card" variant="regular"
-                  tint="#6366f1" interactive>
+                  tint="#6366f1">
                   <button type="button" onClick={() => void openProject()}>
                     <FolderOpen size={16} />{translate(language, "打开资料库")}
                   </button>
                 </Glass>
-                <Glass className="startup-action optical-card" variant="clear" interactive>
+                <Glass className="startup-action optical-card" variant="clear">
                   <button type="button" onClick={() => setCreateOpen(true)}>
                     <Plus size={16} />{translate(language, "新建资料库")}
                   </button>
@@ -1984,7 +1901,7 @@ function Workspace({
                 <ul className="recent-libraries">
                   {recentLibraries.map((library) => (
                     <li className="recent-library" key={library.path}>
-                      <Glass className="recent-library-glass optical-card" variant="clear" interactive>
+                      <Glass className="recent-library-glass optical-card" variant="clear">
                         <button type="button" className="recent-open" title={library.path} onClick={() => void openProject(library.path)}>
                           <span className="recent-badge" aria-hidden="true"><BookOpen size={17} /></span>
                           <span className="recent-copy">
@@ -2115,7 +2032,7 @@ function Workspace({
                     <section className="document-section properties-section"
                       hidden={!visibleProperties.length && !(loadingEntry && propertyPlaceholder.current.panel)}>
                       <div className="section-heading">
-                        <h2>{translate(language, "属性")}</h2>
+                        <h2><ListTree size={15} />{translate(language, "属性")}</h2>
                       </div>
                       <div ref={propertiesPanel} className="properties-panel relative"
                         style={loadingEntry ? { minHeight: propertyPlaceholder.current.panel } : undefined}>
@@ -2134,7 +2051,7 @@ function Workspace({
                     {draft && <ViewFade key={draft.id} motionEnabled={motionEnabled} animation={entryAnimation}>
                     {(state.writable || draft.notes.trim()) && <section className="document-section prose-section">
                       <div className="section-heading">
-                        <h2>{translate(language, "正文")}</h2>
+                        <h2><AlignLeft size={15} />{translate(language, "正文")}</h2>
                       </div>
                       <EditableText
                         key={`${draft.id}-notes`}
@@ -2161,7 +2078,7 @@ function Workspace({
                     <div className="lower-grid">
                       <section className="document-section relation-section">
                         <div className="section-heading">
-                          <h2>{translate(language, "关联词条")}</h2>
+                          <h2><Link2 size={15} />{translate(language, "关联词条")}</h2>
                           {state.writable && <button
                             className="icon-button compact"
                             title={translate(language, "添加关联")}
@@ -2177,7 +2094,7 @@ function Workspace({
                               (item) => item.id === normalizeEntryId(relation.other_id),
                             );
                             const targetType = target
-                              ? typeById(target.type_id)
+                              ? typesById.get(target.type_id)
                               : undefined;
                             return (
                               <motion.button
@@ -2302,7 +2219,7 @@ function Workspace({
                       <section className="document-section timeline-section">
                         <div className="section-heading">
                           <h2>
-                            {translate(language, "时间线")}
+                            <CalendarDays size={15} />{translate(language, "时间线")}
                             {state.project.era_name.trim() && <span className="entry-era-label">{state.project.era_name}</span>}
                           </h2>
                         </div>
@@ -2331,7 +2248,7 @@ function Workspace({
                                   value={date}
                                   language={language}
                                   disabled={!state.writable}
-                                  onIssue={showIssueToast}
+                                  onIssue={reportError}
                                   onChange={(value) =>
                                     updateDraft((current) => ({
                                       ...current,
@@ -2427,7 +2344,7 @@ function Workspace({
                               }}
                               language={language}
                               disabled={!state.writable}
-                              onIssue={showIssueToast}
+                              onIssue={reportError}
                               onChange={(value) =>
                                 setNewDate((current) => ({
                                   ...current,
@@ -2499,12 +2416,13 @@ function Workspace({
             state.project &&
             (draft || loadingEntry) && (
               <motion.aside
+                id="entry-inspector"
                 className="inspector"
                 aria-busy={loadingEntry}
                 initial={{ width: 0 }}
                 animate={{ width: 254 }}
                 exit={{ width: 0 }}
-                transition={{ type: "spring", stiffness: 340, damping: 38 }}
+                transition={{ duration: motionEnabled ? .32 : 0, ease: [.25, .8, .25, 1] }}
               >
                 <div className="inspector-header">
                   <span>{translate(language, "检视器")}</span>
@@ -2518,6 +2436,7 @@ function Workspace({
                     </button>
                   </div>
                 </div>
+                <div className="inspector-scroll" key={draft?.id}>
                 {draft && <>
                 <section className="inspector-section">
                   <div className="inspector-heading">
@@ -2543,7 +2462,7 @@ function Workspace({
                           className="entity-dot"
                           style={{ background: item.color }}
                         />
-                        {item.name}
+                        <span title={item.name}>{item.name}</span>
                         <ChevronRight size={13} />
                       </button>
                     ))}
@@ -2570,7 +2489,7 @@ function Workspace({
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: "auto", opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
-                        transition={{ type: "spring", stiffness: 340, damping: 34 }}
+                        transition={{ duration: .22, ease: [.22, 1, .36, 1] }}
                       >
                         {history.map((entry) => (
                           <button
@@ -2633,6 +2552,7 @@ function Workspace({
                   </dl>
                 </section>
                 </>}
+                </div>
                 <div className="inspector-bottom">
                   <span className="inspector-status-dot" />
                   {translate(language, "本地 SQLite 资料库")}
@@ -2649,11 +2569,11 @@ function Workspace({
         {contextMenu && (
           <motion.div
             className={`context-menu glass-menu${contextMenu.kind === "library" ? " dynamic-library-menu" : ""}`}
-            role={contextMenu.kind === "library" ? "menu" : undefined}
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            {...(contextMenu.kind === "library"
-              ? menuReveal(motionEnabled)
-              : { ...glassSlide(3), transition: { duration: 0.14 } })}
+            key={contextMenu.kind + contextMenu.id}
+            ref={contextPanel}
+            role="menu"
+            onKeyDown={onMenuKeyDown}
+            {...menuReveal(motionEnabled)}
             onClick={(event) => {
               event.stopPropagation();
               if ((event.target as Element).closest("button"))
@@ -2678,14 +2598,14 @@ function Workspace({
                 if (!type) return null;
                 return (
                   <>
-                    <button
+                    <button role="menuitem"
                       disabled={changingReadOnly || (!state.writable && !state.read_only)}
                       onClick={() => void createEntity(type)}
                     >
                       <Plus size={14} />
                       {translate(language, "新建词条")}
                     </button>
-                    <button
+                    <button role="menuitem"
                       onClick={() => {
                         setSettingsTab("types");
                         setSettingsTypeId(type.id);
@@ -2696,14 +2616,14 @@ function Workspace({
                       <Settings2 size={14} />
                       {translate(language, "管理类型与字段")}
                     </button>
-                    <button
+                    <button role="menuitem"
                       disabled={!state.writable || type.is_builtin}
                       onClick={() => void renameType(type.id)}
                     >
                       <Pencil size={14} aria-hidden="true" />
                       {translate(language, "重命名类型")}
                     </button>
-                    <button
+                    <button role="menuitem"
                       className="danger-menu-item"
                       disabled={!state.writable || type.is_builtin}
                       onClick={() => void deleteType(type.id)}
@@ -2722,18 +2642,18 @@ function Workspace({
                 if (!entity) return null;
                 return (
                   <>
-                    <button onClick={() => void selectEntity(entity)}>
+                    <button role="menuitem" onClick={() => void selectEntity(entity)}>
                       <BookOpen size={14} />
                       {translate(language, "打开词条")}
                     </button>
-                    <button
+                    <button role="menuitem"
                       disabled={!state.writable}
                       onClick={() => void renameEntity(entity.id)}
                     >
                       <Pencil size={14} />
                       {translate(language, "重命名词条")}
                     </button>
-                    <button
+                    <button role="menuitem"
                       className="danger-menu-item"
                       disabled={!state.writable}
                       onClick={() => void removeEntity(entity.id, entity.name)}
@@ -2750,108 +2670,9 @@ function Workspace({
       </AnimatePresence>
 
       <AnimatePresence>
-        {paletteOpen && (
+        {typeCreateOpen && (
           <motion.div
-            className="modal-scrim"
-            initial={{ ...glassFade.initial, opacity: 0 }}
-            animate={{ ...glassFade.animate, opacity: 1 }}
-            exit={{ ...glassFade.exit, opacity: 0 }}
-            transition={{ duration: 0.05, ease: [0.22, 1, 0.36, 1] }}
-            onMouseDown={() => setPaletteOpen(false)}
-          >
-            <motion.div
-              {...paletteModal}
-              aria-label={translate(language, "搜索词条")}
-              className="command-palette"
-              {...glassSlide(8)}
-              exit={{
-                ...glassFade.exit,
-                opacity: 0,
-                scale: 0.985,
-                borderColor: "transparent",
-                boxShadow: "none",
-                marginTop: 0,
-                marginBottom: 0,
-              }}
-              transition={{ duration: 0.05, ease: [0.22, 1, 0.36, 1] }}
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              {paletteOpen && <Glass className="optical-surface optical-overlay" aria-hidden="true" />}
-              <div className="palette-search">
-                <Search size={18} />
-                <input
-                  data-initial-focus
-                  aria-label={translate(language, "搜索词条")}
-                  value={paletteQuery}
-                  onChange={(event) => {
-                    setPaletteQuery(event.target.value);
-                    setPaletteIndex(0);
-                    setPaletteNoMatch(false);
-                  }}
-                  onKeyDown={onPaletteKeyDown}
-                  placeholder={translate(language, "搜索词条或跳转到…")}
-                />
-                <kbd>ESC</kbd>
-              </div>
-              <div className="palette-label">
-                {translate(language, "词条")} <span>{paletteItems.length > visibleItems.length ? visibleItems.length + " / " : ""}{paletteItems.length}</span>
-              </div>
-              <div ref={paletteList} className="palette-results">
-                {visibleItems.map((entity, index) => {
-                  const type = typeById(entity.type_id);
-                  return (
-                    <button
-                      key={entity.id}
-                      className={`palette-result ${activeIndex === index ? "highlighted" : ""}`}
-                      onPointerMove={() => setPaletteIndex(index)}
-                      onFocus={() => setPaletteIndex(index)}
-                      onClick={() => {
-                        void selectEntity(entity);
-                        setPaletteOpen(false);
-                      }}
-                    >
-                      <span
-                        className="palette-type-icon"
-                        style={{ color: entity.color }}
-                      >
-                        {type && <TypeIcon type={type} size={16} />}
-                      </span>
-                      <span className="palette-result-copy">
-                        <strong>{entity.name}</strong>
-                        <small>{entity.summary || (type ? displayTypeName(language, type) : "")}</small>
-                      </span>
-                      <span className="result-category">{type ? displayTypeName(language, type) : ""}</span>
-                    </button>
-                  );
-                })}
-                {!paletteItems.length && (
-                  <div
-                    className={`palette-empty ${paletteNoMatch ? "palette-no-match" : ""}`}
-                    role={paletteNoMatch ? "alert" : undefined}
-                  >
-                    {translate(language, paletteNoMatch ? "未找到匹配内容" : "没有匹配的词条")}
-                  </div>
-                )}
-              </div>
-              <div className="palette-footer">
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd>{translate(language, "选择")}
-                </span>
-                <span>
-                  <kbd>↵</kbd>{translate(language, "打开")}
-                </span>
-                <span>
-                  <kbd>ESC</kbd>{translate(language, "关闭")}
-                </span>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {typeCreateOpen && (
-          <div
+            {...glassFade}
             className="modal-scrim"
             onMouseDown={closeTypeCreate}
           >
@@ -2860,8 +2681,7 @@ function Workspace({
               {...typeModal}
               aria-label={translate(language, "新建词条类型")}
               onSubmit={(event) => void submitCreateType(event)}
-              initial={glassSlide(8).initial}
-              animate={glassSlide(8).animate}
+              {...glassSlide(8)}
               onMouseDown={(event) => event.stopPropagation()}
             >
               <Glass className="optical-surface optical-overlay" aria-hidden="true" />
@@ -2922,8 +2742,9 @@ function Workspace({
                 </button>
               </div>
             </motion.form>
-          </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {createOpen && (
@@ -3039,36 +2860,8 @@ function Workspace({
           </motion.div>
         )}
       </AnimatePresence>
-      <AnimatePresence>
-        {statusToast && (
-          <motion.div
-            key={statusToast.key}
-            className={`status-toast glass-menu ${statusToast.kind}`}
-            role="status"
-            {...glassSlide(18)}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              {statusToast.kind === "success" ? (
-                <motion.path
-                  d="m5 12.5 4.5 4.5L19 7"
-                  initial={{ pathLength: 0 }}
-                  animate={{ pathLength: 1 }}
-                  transition={{ duration: 0.34, ease: "easeOut" }}
-                />
-              ) : (
-                <motion.path
-                  d="m7 7 10 10M17 7 7 17"
-                  initial={{ pathLength: 0 }}
-                  animate={{ pathLength: 1 }}
-                  transition={{ duration: 0.24, ease: "easeOut" }}
-                />
-              )}
-            </svg>
-            <span>{statusToast.message}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <StatusToasts key={state.project?.path} notice={statusToast} issue={issue} language={language}
+        motionEnabled={motionEnabled} />
     </div>
   );
 }
@@ -3501,6 +3294,7 @@ function EditableText({
     const common = {
       autoFocus: true,
       className: editClass,
+      "aria-invalid": kind === "title" && !value.trim() ? true : undefined,
       value,
       placeholder,
       disabled,
@@ -3728,7 +3522,7 @@ function normalizeEntryId(id: string) {
 }
 
 function formatTimestamp(value: string) {
-  return value.replace("T", " ").replace(/\+00:00$/, " UTC");
+  return value.replace("T", " ").replace(/\.\d+(?=Z|[+-]|$)/, "").replace(/(?:Z|\+00:00)$/, " UTC");
 }
 
 export default App;

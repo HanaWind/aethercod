@@ -93,6 +93,7 @@ export default function TimelineScatter({
   const drag = useRef<Drag | null>(null);
   const detachDrag = useRef<(() => void) | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [zooming, setZooming] = useState(false);
   const [tooltip, setTooltip] = useState<{ event: DatedEvent; x: number; y: number } | null>(null);
   const active = selection ?? viewport;
   const zoomed = viewport.start !== domain.start || viewport.end !== domain.end;
@@ -112,6 +113,7 @@ export default function TimelineScatter({
     zoomAnimation.current?.stop();
     zoomAnimation.current = null;
     zoomTarget.current = null;
+    setZooming(false);
   }, []);
 
   const animateZoom = useCallback((
@@ -128,6 +130,7 @@ export default function TimelineScatter({
     }
 
     const from = displayedViewport.current;
+    setZooming(true);
     zoomTarget.current = target;
     zoomAnimation.current = animate(0, 1, {
       duration,
@@ -136,6 +139,7 @@ export default function TimelineScatter({
       onComplete: () => {
         zoomTarget.current = null;
         zoomAnimation.current = null;
+        setZooming(false);
         complete();
       },
     });
@@ -155,6 +159,9 @@ export default function TimelineScatter({
     const element = chart.current;
     if (!element) return;
     const wheel = (event: WheelEvent) => {
+      // The labels are the scroll area for tall charts. The plot still zooms around the cursor.
+      if (event.target instanceof Element && event.target.closest(".timeline-scatter-lanes") &&
+          element.scrollHeight > element.clientHeight) return;
       event.preventDefault();
       event.stopPropagation();
       const bounds = plot.current?.getBoundingClientRect();
@@ -314,7 +321,7 @@ export default function TimelineScatter({
           <RotateCcw size={13} />{t("全部年份")}
         </button>
       </header>
-      <div className="timeline-scatter-chart-area" ref={chart}>
+      <div className="timeline-scatter-chart-area" ref={chart} onScroll={() => setTooltip(null)}>
         <div className="timeline-scatter-lanes">
           {lanes.map(([typeId]) => (
             <div className="timeline-scatter-lane" key={typeId} title={names.get(typeId)}>{names.get(typeId) ?? t("词条")}</div>
@@ -328,7 +335,7 @@ export default function TimelineScatter({
             <button className="timeline-scatter-background" type="button" tabIndex={-1}
               aria-label={t("按年代跳转")} onClick={(event) => jumpToDecade(event.clientX)} />
             {ticks.map((year) => <div key={year} className="timeline-scatter-tick" style={{ left: percentage(year) + "%" }} />)}
-            <div className="timeline-scatter-brush" data-dragging={dragging}
+            <div className="timeline-scatter-brush" data-moving={dragging || zooming}
               style={{ left: percentage(active.start) + "%", width: percentage(active.end) - percentage(active.start) + "%" }}>
               <div className="timeline-scatter-brush-body" role="slider" tabIndex={0} aria-label={t("平移时间窗口")}
                 aria-valuemin={domain.start} aria-valuemax={domain.end - (active.end - active.start)}
