@@ -1,18 +1,17 @@
+import SidebarToggle from "./SidebarToggle";
 import { Glass } from "glisse";
-import { animate, AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, cubicBezier, motion } from "framer-motion";
 
 import {
   ArrowLeft,
-  BookOpen,
-  ChevronLeft,
-  ChevronRight,
   Circle,
+  Orbit,
   Link2,
   Maximize2,
   Minus,
   Network,
   Plus,
-  Trash2,
+  Waypoints,
   X,
   ZoomIn,
   ZoomOut,
@@ -27,19 +26,18 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from "react";
+import GraphNodeMenu, { type NodeMenuHandle } from "./GraphNodeMenu";
 import type { EntitySummary, EntityType, GraphData, GraphNode } from "./api";
 import Dropdown from "./Dropdown";
 import CommandButton from "./CommandButton";
 import { degreeById, degreeScale, graphDistances, HOVER_SCALE, layoutGlobalConcentric, layoutLocalSectors, layoutTypeClusters, NODE_HALF_HEIGHT, nodeRadius, separateGraphNodes } from "./graphLayout";
-import { glassSlide } from "./glassMotion";
 import { displayTypeName, translate, type Language } from "./i18n";
-
 import { GraphScene } from "./graphScene";
 
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 5;
+const cameraEase = cubicBezier(.22, 1, .36, 1);
 const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
-type NodeMenu = { id: string; x: number; y: number } | null;
 type Point = { x: number; y: number };
 type Camera = { center: Point | null; zoom: number };
 type LayoutMode = "cluster" | "concentric";
@@ -83,15 +81,15 @@ export default function GraphView({
   onError: (message: string) => void;
 }) {
   const t = (key: string) => translate(language, key);
-  const percent = new Intl.NumberFormat(language === "en" ? "en" : "zh-CN", { style: "percent" });
+  const percent = useMemo(() => new Intl.NumberFormat(language === "en" ? "en" : "zh-CN", {
+    style: "percent",
+  }), [language]);
   const plural = (count: number, singular: string) => `${count} ${singular}${count === 1 ? "" : "s"}`;
   const typeNames = useMemo(
     () => new Map(types.map((type) => [type.id, displayTypeName(language, type)])),
     [types, language],
   );
-  const [positions, setPositions] = useState<
-    Record<string, { x: number; y: number }>
-  >({});
+  const [positions, setPositions] = useState<Record<string, Point>>({});
   const [layoutPreference, setLayoutPreference] = useState<{ centerId: string; mode: LayoutMode }>({ centerId: relatedEntityId, mode: relatedEntityId ? "concentric" : "cluster" });
   const layoutMode = layoutPreference.centerId === relatedEntityId ? layoutPreference.mode : relatedEntityId ? "concentric" : "cluster";
   const camera = useRef<Camera>({ center: null, zoom: 1 });
@@ -103,17 +101,17 @@ export default function GraphView({
   const zoomIn = useRef<HTMLButtonElement>(null);
   const [scene] = useState(() => new GraphScene());
   const nextNodeDuration = useRef(0);
-  const cameraAnimation = useRef<{ stop: () => void } | null>(null);
+  const lastCameraFrame = useRef(0);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const fittedViewport = useRef<typeof viewport | null>(null);
   const [centeredNodeId, setCenteredNodeId] = useState("");
   const [focusPositions, setFocusPositions] = useState<Record<string, Point>>({});
-  const [nodeMenu, setNodeMenu] = useState<NodeMenu>(null);
+  const menu = useRef<NodeMenuHandle>(null);
   const [filterQuery, setFilterQuery] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const [hopValue, setHopValue] = useState<{ centerId: string; text: string; distance: number } | null>(null);
   const [typeSelection, setTypeSelection] = useState({ centerId: relatedEntityId, ids: EMPTY_TYPES });
   const typeFilters = typeSelection.centerId === relatedEntityId ? typeSelection.ids : EMPTY_TYPES;
-  const [panning, setPanning] = useState(false);
   const panStart = useRef<{ x: number; y: number; center: Point; scale: number } | null>(null);
   const drag = useRef<{
     id: string;
@@ -158,55 +156,62 @@ export default function GraphView({
     viewport.height / (Math.sqrt(Math.max(1, graph.nodes.length)) * 100));
   const defaultCenter = useMemo(() => ({ x: WIDTH / 2, y: HEIGHT / 2 }), [WIDTH, HEIGHT]);
 
-  const updateCamera = (next: Camera) => {
+  const updateCamera = (next: Camera, panOnly = false) => {
     camera.current = next;
     scene.setCamera(next.center ?? defaultCenter, viewScale * next.zoom, viewport.width, viewport.height);
+    if (panOnly) return;
     const value = percent.format(next.zoom);
     if (zoomOutput.current && zoomOutput.current.textContent !== value) zoomOutput.current.textContent = value;
     const title = t("缩放比例") + " " + value;
     if (zoomControls.current && zoomControls.current.title !== title) zoomControls.current.title = title;
     const targetZoom = cameraTarget.current?.zoom ?? next.zoom;
-    if (zoomOut.current) zoomOut.current.disabled = targetZoom <= MIN_ZOOM;
-    if (zoomIn.current) zoomIn.current.disabled = targetZoom >= MAX_ZOOM;
+    const atMin = !visibleNodeIds.size || targetZoom <= MIN_ZOOM;
+    const atMax = !visibleNodeIds.size || targetZoom >= MAX_ZOOM;
+    if (zoomOut.current && zoomOut.current.disabled !== atMin) zoomOut.current.disabled = atMin;
+    if (zoomIn.current && zoomIn.current.disabled !== atMax) zoomIn.current.disabled = atMax;
   };
 
   const stopCameraAnimation = () => {
-    cameraAnimation.current?.stop();
-    cameraAnimation.current = null;
+    scene.setCameraAnimation(null);
     cameraTarget.current = null;
+    lastCameraFrame.current = 0;
   };
 
   const animateCamera = (target: Camera, duration = 0.26, pointerOffset?: Point) => {
-    stopCameraAnimation();
+    fittedViewport.current = null;
     const start = camera.current;
     const startCenter = start.center ?? defaultCenter;
     const endCenter = target.center ?? defaultCenter;
     if (!motionEnabled || duration === 0 ||
       (start.zoom === target.zoom && startCenter.x === endCenter.x && startCenter.y === endCenter.y)) {
+      stopCameraAnimation();
       updateCamera(target);
       return;
     }
+    // A burst of wheel events can arrive between two paints. Retarget from
+    // the last painted frame so the interpolation keeps moving every frame.
+    const since = (pointerOffset && lastCameraFrame.current) || performance.now();
+    lastCameraFrame.current = since;
     cameraTarget.current = target;
-    cameraAnimation.current = animate(0, 1, {
-      duration,
-      ease: [0.22, 1, 0.36, 1],
-      onUpdate: (progress) => {
-        const zoom = start.zoom + (target.zoom - start.zoom) * progress;
-        // Keep the same world point under the pointer at every intermediate scale.
-        const delta = pointerOffset ? (1 / start.zoom - 1 / zoom) / viewScale : 0;
-        const center = pointerOffset
-          ? { x: startCenter.x + pointerOffset.x * delta, y: startCenter.y + pointerOffset.y * delta }
-          : {
-            x: startCenter.x + (endCenter.x - startCenter.x) * progress,
-            y: startCenter.y + (endCenter.y - startCenter.y) * progress,
-          };
-        updateCamera({ center, zoom });
-      },
-      onComplete: () => {
-        cameraAnimation.current = null;
-        cameraTarget.current = null;
+    scene.setCameraAnimation(now => {
+      const elapsed = (now - since) / (duration * 1000);
+      if (elapsed >= 1) {
+        stopCameraAnimation();
         updateCamera(target);
-      },
+        return;
+      }
+      lastCameraFrame.current = Math.max(since, now);
+      const progress = cameraEase(Math.max(0, elapsed));
+      const zoom = start.zoom + (target.zoom - start.zoom) * progress;
+      // Keep the same world point under the pointer at every intermediate scale.
+      const delta = pointerOffset ? (1 / start.zoom - 1 / zoom) / viewScale : 0;
+      const center = pointerOffset
+        ? { x: startCenter.x + pointerOffset.x * delta, y: startCenter.y + pointerOffset.y * delta }
+        : {
+          x: startCenter.x + (endCenter.x - startCenter.x) * progress,
+          y: startCenter.y + (endCenter.y - startCenter.y) * progress,
+        };
+      updateCamera({ center, zoom });
     });
   };
 
@@ -298,6 +303,8 @@ export default function GraphView({
   const searchMatches = new Set(filterOpen && searchQuery ? filterOptions.map(({ id }) => id) : []);
 
   const hasViewport = viewScale > 0;
+  // A single search result also shows just one entry and its neighbors.
+  const showLocalLabels = Boolean(relatedEntityId) || selectedIds.length === 1;
   const sceneNodes = useMemo(() => visibleGraph.nodes.map((node) => ({
     id: node.id, x: node.x * WIDTH, y: node.y * HEIGHT,
     radius: nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0),
@@ -312,8 +319,8 @@ export default function GraphView({
     previousLayout.current = initialNodes;
     const duration = switching ? 520 : nextNodeDuration.current;
     nextNodeDuration.current = 0;
-    scene.attach(world.current, sceneNodes, sceneEdges, WIDTH, Boolean(relatedEntityId), motionEnabled ? duration : 0, switching);
-  }, [scene, sceneNodes, sceneEdges, hasViewport, initialNodes, relatedEntityId, motionEnabled, WIDTH]);
+    scene.attach(world.current, sceneNodes, sceneEdges, WIDTH, showLocalLabels, motionEnabled ? duration : 0, switching);
+  }, [scene, sceneNodes, sceneEdges, hasViewport, initialNodes, showLocalLabels, motionEnabled, WIDTH]);
   useLayoutEffect(() => { scene.setCentered(centeredNodeId); }, [scene, centeredNodeId]);
   useLayoutEffect(() => stopCameraAnimation, [viewport, viewScale, defaultCenter, motionEnabled, language]);
   useLayoutEffect(() => { updateCamera(camera.current); });
@@ -333,30 +340,17 @@ export default function GraphView({
   );
 
   useEffect(() => {
-    if (!nodeMenu) return;
-    const close = () => setNodeMenu(null);
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [nodeMenu]);
-
-  useEffect(() => {
     const element = canvas.current;
-    if (!element) return;
+    if (!element || !visibleNodeIds.size || !viewScale) return;
+    // Re-measure with ResizeObserver's viewport updates, not on every wheel tick.
+    const bounds = element.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
     const zoomFromWheel = (event: WheelEvent) => {
       event.preventDefault();
       event.stopPropagation();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.height : 1;
       const factor = Math.exp(-event.deltaY * unit * 0.0012);
-      if (panStart.current || drag.current || !viewScale || !Number.isFinite(event.deltaY)) return;
-      const bounds = element.getBoundingClientRect();
-      if (!bounds.width || !bounds.height) return;
+      if (panStart.current || drag.current || !Number.isFinite(event.deltaY)) return;
       const offsetX = ((event.clientX - bounds.left) / bounds.width - 0.5) * viewport.width;
       const offsetY = ((event.clientY - bounds.top) / bounds.height - 0.5) * viewport.height;
       const current = camera.current;
@@ -370,10 +364,10 @@ export default function GraphView({
     };
     element.addEventListener("wheel", zoomFromWheel, { passive: false });
     return () => element.removeEventListener("wheel", zoomFromWheel);
-  }, [defaultCenter, viewport, viewScale, motionEnabled, language]);
+  }, [defaultCenter, viewport, viewScale, motionEnabled, language, visibleNodeIds]);
 
   const startPan = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || (event.target as Element).closest(".graph-node-glass, button, input")) return;
+    if (!visibleNodeIds.size || event.button !== 0 || (event.target as Element).closest(".graph-node-glass, button, input")) return;
     const worldScale = viewScale * camera.current.zoom;
     if (!worldScale) return;
     stopCameraAnimation();
@@ -383,25 +377,27 @@ export default function GraphView({
       center: camera.current.center ?? defaultCenter,
       scale: worldScale,
     };
-    setPanning(true);
+    event.currentTarget.classList.add("is-panning");
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const movePan = (event: PointerEvent<HTMLDivElement>) => {
     const start = panStart.current;
     if (!start) return;
+    fittedViewport.current = null;
     updateCamera({
       ...camera.current,
       center: {
         x: start.center.x - (event.clientX - start.x) / start.scale,
         y: start.center.y - (event.clientY - start.y) / start.scale,
       },
-    });
+    }, true);
   };
 
   const finishPan = () => {
+    if (!panStart.current) return;
     panStart.current = null;
-    setPanning(false);
+    canvas.current?.classList.remove("is-panning");
   };
 
   const moveNode = (event: PointerEvent<HTMLDivElement>) => {
@@ -414,6 +410,7 @@ export default function GraphView({
       return;
     if (!current.moved) {
       current.moved = true;
+      fittedViewport.current = null;
       resetFocus();
       scene.startDrag(current.id);
     }
@@ -465,6 +462,7 @@ export default function GraphView({
   };
 
   const focusNode = (node: GraphNode) => {
+    fittedViewport.current = null;
     const nextId = centeredNodeId === node.id ? "" : node.id;
     const targets: Record<string, Point> = {};
     if (nextId) {
@@ -506,7 +504,6 @@ export default function GraphView({
   const openNode = (nodeId: string) => {
     resetFocus();
     setFilterOpen(false);
-    setNodeMenu(null);
     onRelatedGraph(nodeId);
   };
 
@@ -516,11 +513,10 @@ export default function GraphView({
   };
 
   const fit = (smooth = true) => {
-    resetFocus();
     if (!visibleNodeIds.size || !viewScale) return;
+    if (centeredNodeId) resetFocus();
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const initial of initialNodes) {
-      const node = { ...initial, ...positions[initial.id] };
+    for (const node of baseNodes) {
       if (!visibleNodeIds.has(node.id)) continue;
       const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0) * HOVER_SCALE + 18;
       const halfHeight = NODE_HALF_HEIGHT * HOVER_SCALE + 18;
@@ -535,13 +531,19 @@ export default function GraphView({
       zoom: clampZoom(fitScale / viewScale),
     };
     animateCamera(target, smooth ? 0.26 : 0);
+    fittedViewport.current = viewport;
   };
 
   const fitScope = useMemo(() => JSON.stringify([layoutMode, relatedEntityId, [...visibleNodeIds].sort()]),
     [layoutMode, relatedEntityId, visibleNodeIds]);
   const lastFitScope = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!viewScale || lastFitScope.current === fitScope) return;
+    if (!viewScale) return;
+    if (lastFitScope.current === fitScope) {
+      // Follow sidebar and toolbar size changes only while still in fit mode.
+      if (fittedViewport.current && fittedViewport.current !== viewport) fit(false);
+      return;
+    }
     if (!visibleNodeIds.size) {
       stopCameraAnimation();
       if (lastFitScope.current !== null) lastFitScope.current = fitScope;
@@ -557,9 +559,11 @@ export default function GraphView({
     setHopValue({ centerId: relatedEntityId, text: String(next), distance: next });
   };
 
-  const stats = language === "en"
-    ? `${plural(visibleGraph.nodes.length, "node")} · ${plural(visibleGraph.edges.length, "relationship")}`
-    : `${visibleGraph.nodes.length} 实体 · ${visibleGraph.edges.length} 关系`;
+  const nodeCount = visibleGraph.nodes.length;
+  const edgeCount = visibleGraph.edges.length;
+  const nodesText = language === "en" ? plural(nodeCount, "node") : `${nodeCount} 实体`;
+  const edgesText = language === "en" ? plural(edgeCount, "relationship") : `${edgeCount} 关系`;
+  const stats = `${nodesText} · ${edgesText}`;
   const title = relatedEntityId
     ? `${centerEntity?.name ?? t("词条")} · ${t("局部图谱")}`
     : t("关系网");
@@ -573,50 +577,56 @@ export default function GraphView({
     setFilterQuery("");
   };
 
-  const openNodeMenu = (event: React.MouseEvent, node: GraphNode) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setNodeMenu({
-      id: node.id,
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 196)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 88)),
-    });
+  const openNodeMenu = (trigger: HTMLButtonElement, node: GraphNode) => {
+    window.clearTimeout(clickTimer.current);
+    stopCameraAnimation();
+    menu.current?.open(node, trigger);
   };
 
   return (
     <div className="graph-page">
-      <header className="graph-toolbar">
+      <header className="graph-toolbar" data-local={Boolean(relatedEntityId)} data-searching={filterOpen && !lockedCenter}>
         <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
-        <div className="graph-heading">
-          <button type="button" className="icon-button graph-sidebar-toggle"
-            title={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
-            aria-label={t(sidebarOpen ? "收起侧栏" : "展开侧栏")}
-            aria-expanded={sidebarOpen} onClick={onToggleSidebar}>
-            {sidebarOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
-          </button>
-          {centerEntity && <span className="entity-dot" style={{ background: centerEntity.color }} />}
-          <h1 title={title}>
-            {relatedEntityId ? (
-              <>
-                {centerEntity?.name ?? t("词条")}
-                <span className="graph-heading-mode"> · {t("局部图谱")}</span>
-              </>
-            ) : title}
-          </h1>
+        <div className="graph-scope">
+          <div className="graph-heading">
+            <SidebarToggle language={language} open={sidebarOpen} onToggle={onToggleSidebar} />
+            {centerEntity && <span className="entity-dot" style={{ background: centerEntity.color }} />}
+            <h1 title={title}>
+              {relatedEntityId ? (
+                <>
+                  {centerEntity?.name ?? t("词条")}
+                  <span className="graph-heading-mode"> · {t("局部图谱")}</span>
+                </>
+              ) : title}
+            </h1>
+            {relatedEntityId && (
+              <button type="button" className="graph-control graph-full-button"
+                title={t("返回完整图谱")} aria-label={t("返回完整图谱")}
+                onClick={() => {
+                  setHopValue(null);
+                  setTypeSelection({ centerId: "", ids: EMPTY_TYPES });
+                  setFilterQuery("");
+                  setFilterOpen(false);
+                  onShowFullGraph();
+                }}>
+                <ArrowLeft size={14} />
+                <span>{t("返回完整图谱")}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="graph-stats" title={stats} aria-label={stats} role="group">
+            <span className="graph-stats-text" aria-hidden="true">
+              <span>{nodesText}</span><span> · </span><span>{edgesText}</span>
+            </span>
+            <span className="graph-stats-icons" aria-hidden="true">
+              <Circle size={10} /> {nodeCount}
+              <Link2 size={12} /> {edgeCount}
+            </span>
+          </div>
         </div>
 
         <div className="graph-toolbar-actions">
-          <div className="graph-stats graph-tool-group" title={stats} aria-label={stats} role="group">
-            <span className="graph-stats-text">{stats}</span>
-            <span className="graph-stats-icons" aria-hidden="true">
-              <Circle size={10} /> {visibleGraph.nodes.length}
-              <Link2 size={12} /> {visibleGraph.edges.length}
-            </span>
-            <span className="graph-stats-counts" aria-hidden="true">
-              {visibleGraph.nodes.length} · {visibleGraph.edges.length}
-            </span>
-          </div>
-
           <div className="graph-types graph-tool-group">
             <Dropdown multiple label={t("按词条类型筛选")} placeholder={t("全部类型")} revealMotion={motionEnabled}
               clearLabel={t("清除类型筛选")}
@@ -627,6 +637,7 @@ export default function GraphView({
             {!lockedCenter && (
               <CommandButton label={t("筛选关系网词条")} placeholder={t("搜索实体…")}
                 open={filterOpen} query={filterQuery} active={selectedIds.length > 0} motionEnabled={motionEnabled}
+                closeLabel={t("关闭")}
                 onOpenChange={setFilterOpen} onQueryChange={setFilterQuery}
                 onSubmit={() => { if (filterOptions[0]) selectFilter(filterOptions[0].id); }}>
                 {selectedIds.length > 0 && (
@@ -635,7 +646,7 @@ export default function GraphView({
                       const removeLabel = t("移除 {name} 筛选").replace("{name}", () => entity.name);
                       return (
                         <span className="graph-filter-chip" key={entity.id}>
-                          {entity.name}
+                          <span>{entity.name}</span>
                           <button type="button" title={removeLabel} aria-label={removeLabel}
                             onClick={() => changeFilters(selectedIds.filter((id) => id !== entity.id))}>
                             <X size={11} />
@@ -650,7 +661,7 @@ export default function GraphView({
                   </div>
                 )}
                 {filterOptions.slice(0, 8).map((entity) => (
-                  <button type="button" className="graph-filter-result" key={entity.id} onClick={() => selectFilter(entity.id)}>
+                  <button type="button" className="graph-filter-result" key={entity.id} title={entity.name} onClick={() => selectFilter(entity.id)}>
                     <span className="entity-dot" style={{ background: entity.color }} />
                     <span>{entity.name}</span>
                   </button>
@@ -660,17 +671,19 @@ export default function GraphView({
             )}
           </div>
 
-          <div className="graph-layout-toggle graph-tool-group" role="group" aria-label={t("布局")}
-            title={t(relatedEntityId ? "同心圆布局" : "类型聚类布局")}>
-            <button type="button" className={`graph-control graph-layout-button${layoutMode === "cluster" ? " selected" : ""}`}
-              aria-pressed={layoutMode === "cluster"}
+          <div className="graph-layout-toggle graph-tool-group" role="group" aria-label={t("布局")} data-layout={layoutMode}>
+            <span className="graph-layout-thumb" aria-hidden="true" />
+            <button type="button" className="graph-layout-button"
+              title={t("类型聚类布局")} aria-label={t("聚类")} aria-pressed={layoutMode === "cluster"}
               onClick={() => switchLayout("cluster")}>
-              {t("聚类")}
+              <Waypoints size={14} aria-hidden="true" />
+              <span>{t("聚类")}</span>
             </button>
-            <button type="button" className={`graph-control graph-layout-button${layoutMode === "concentric" ? " selected" : ""}`}
-              aria-pressed={layoutMode === "concentric"}
+            <button type="button" className="graph-layout-button"
+              title={t("同心圆布局")} aria-label={t("同心")} aria-pressed={layoutMode === "concentric"}
               onClick={() => switchLayout("concentric")}>
-              {t("同心")}
+              <Orbit size={14} aria-hidden="true" />
+              <span>{t("同心")}</span>
             </button>
           </div>
 
@@ -710,28 +723,17 @@ export default function GraphView({
                 title={t("全部连通")} onClick={() => changeHops(maxHops)}>
                 {t("最大")} ({maxHops})
               </button>
-              <button type="button" className="graph-control graph-full-button"
-                title={t("返回完整图谱")} aria-label={t("返回完整图谱")}
-                onClick={() => {
-                  setHopValue(null);
-                  setTypeSelection({ centerId: "", ids: EMPTY_TYPES });
-                  setFilterQuery("");
-                  setFilterOpen(false);
-                  onShowFullGraph();
-                }}>
-                <ArrowLeft size={14} />
-                <span>{t("返回完整图谱")}</span>
-              </button>
             </div>
           )}
 
-          <div className="graph-zoom-controls graph-tool-group" role="group" ref={zoomControls}>
+          <div className="graph-zoom-controls graph-tool-group" role="group" aria-label={t("缩放比例")} ref={zoomControls}>
             <button type="button" className="graph-control graph-icon-button"
               title={t("缩小")} aria-label={t("缩小")} ref={zoomOut}
               onClick={() => zoomBy(-0.12)}>
               <ZoomOut size={15} />
             </button>
             <button type="button" className="graph-zoom-reset"
+              disabled={!visibleNodeIds.size}
               title={t("重置缩放比例")} aria-label={t("重置缩放比例")} onClick={() => animateCamera({ ...camera.current, zoom: 1 })}>
               <output ref={zoomOutput} className="graph-zoom-level" aria-label={t("缩放比例")} aria-live="off">
                 {percent.format(1)}
@@ -750,7 +752,7 @@ export default function GraphView({
           </div>
         </div>
       </header>
-      <div className={`graph-canvas-wrap${panning ? " is-panning" : ""}`} ref={canvas}
+      <div className="graph-canvas-wrap" ref={canvas}
         onPointerDown={startPan}
         onPointerMove={(event) => { movePan(event); moveNode(event); }}
         onPointerUp={() => { finishPan(); finishDrag(); }}
@@ -764,7 +766,7 @@ export default function GraphView({
             aria-hidden="true"
           >
             <defs>
-                {/* Edges stay out of the translucent node interiors. */}
+                {/* Mask edges while the node cards enter or leave the scene. */}
                 <mask id={lineMaskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
                   <rect fill="white" />
                   {visibleGraph.nodes.map((node) => (
@@ -777,7 +779,7 @@ export default function GraphView({
               </defs>
               <g mask={`url(#${lineMaskId})`}>
                 <AnimatePresence initial={false}>
-                  {visibleGraph.edges.map(({ edge, label, labelWidth }) => {
+                  {visibleGraph.edges.map(({ edge }) => {
                     const gradientId = lineMaskId + "-" + edge.id;
                     return (
                       <motion.g key={edge.id} className="graph-edge" data-graph-edge={edge.id}
@@ -790,22 +792,23 @@ export default function GraphView({
                           </linearGradient>
                         </defs>
                         <path style={{ "--graph-edge-gradient": "url(#" + gradientId + ")" } as CSSProperties} />
-                        {label && <g className="graph-edge-label is-hidden">
-                          <rect x={-labelWidth / 2} y={-9} width={labelWidth} height={18} rx={9} />
-                          <text dominantBaseline="central">{label}</text>
-                        </g>}
                       </motion.g>
                     );
                   })}
                 </AnimatePresence>
+                {/* Draw labels last so other edges never run over their text. */}
+                {visibleGraph.edges.map(({ edge, label, labelWidth }) => label && (
+                  <g key={edge.id} data-edge-label={edge.id} className="graph-edge-label is-hidden">
+                    <rect x={-labelWidth / 2} y={-9} width={labelWidth} height={18} rx={9} />
+                    <text dominantBaseline="central">{label}</text>
+                  </g>
+                ))}
               </g>
           </svg>
           <div className="graph-node-layer" role="group"
             aria-label={t(relatedEntityId ? "词条关联图谱" : "词条关系网")}>
               <AnimatePresence initial={false}>
-                {[...visibleGraph.nodes].sort((left, right) =>
-                  Number(left.id === centeredNodeId) - Number(right.id === centeredNodeId),
-                ).map((node) => {
+                {visibleGraph.nodes.map((node) => {
                 const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0);
                 return (
                 <div key={node.id} className="graph-node-position" data-graph-position={node.id}
@@ -814,14 +817,14 @@ export default function GraphView({
                 <motion.div className="graph-node graph-node-glass"
                   data-node-id={node.id}
                   data-centered={node.id === centeredNodeId}
-                  initial={{ scale: 0, opacity: 0 }}
+                  initial={motionEnabled ? { scale: .94, opacity: 0 } : false}
                   animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0, opacity: 0 }}
+                  exit={{ scale: .94, opacity: 0, transition: { duration: motionEnabled ? .12 : 0 } }}
                   whileHover={motionEnabled ? { scale: HOVER_SCALE } : undefined}
-                  transition={{
+                  transition={motionEnabled ? {
                     scale: { type: "spring", stiffness: 320, damping: 28 },
                     opacity: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
-                  }}
+                  } : { duration: 0 }}
                   style={{
                     "--node-color": entityColors.get(node.id) ?? node.color,
                     "--graph-scale": 1,
@@ -855,9 +858,17 @@ export default function GraphView({
                     onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) scene.setHovered(node.id); }}
                     onBlur={() => scene.setHovered("")}
                     onDoubleClick={() => openNode(node.id)}
-                    onContextMenu={(event) => openNodeMenu(event, node)}
+                    aria-haspopup="menu"
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openNodeMenu(event.currentTarget, node);
+                    }}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
+                      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                        event.preventDefault();
+                        openNodeMenu(event.currentTarget, node);
+                      } else if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         openNode(node.id);
                       }
@@ -881,51 +892,17 @@ export default function GraphView({
           <div className="empty-view graph-empty">
             <Network size={22} />
             <strong>{t(relatedEntityId ? "关联图谱暂无节点" : "关系网暂无节点")}</strong>
+            {typeFilters.length > 0 && (
+              <button type="button" className="secondary-button"
+                onClick={() => setTypeSelection({ centerId: relatedEntityId, ids: EMPTY_TYPES })}>
+                {t("清除类型筛选")}
+              </button>
+            )}
           </div>
         )}
+        <GraphNodeMenu ref={menu} scene={scene} language={language} motionEnabled={motionEnabled} writable={writable}
+          onGraph={openNode} onSelect={id => { resetFocus(); onSelect(id); }} onDelete={onDelete} />
       </div>
-      <AnimatePresence>
-        {nodeMenu && (
-          <motion.div
-            className="context-menu glass-menu graph-node-menu"
-            role="menu"
-            style={{ left: nodeMenu.x, top: nodeMenu.y }}
-            {...glassSlide(3)}
-            transition={{ duration: 0.14 }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => event.preventDefault()}
-          >
-            <button
-              role="menuitem"
-              onClick={() => openNode(nodeMenu.id)}
-            >
-              <Network size={14} />
-              {t("显示关联图谱")}
-            </button>
-            <button role="menuitem" onClick={() => {
-              resetFocus();
-              setNodeMenu(null);
-              onSelect(nodeMenu.id);
-            }}>
-              <BookOpen size={14} />
-              {t("打开词条")}
-            </button>
-            <button
-              className="danger-menu-item"
-              role="menuitem"
-              disabled={!writable}
-              onClick={() => {
-                const node = nodes.find((item) => item.id === nodeMenu.id);
-                setNodeMenu(null);
-                if (node) onDelete(node.id, node.name);
-              }}
-            >
-              <Trash2 size={14} />
-              {t("删除词条")}
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

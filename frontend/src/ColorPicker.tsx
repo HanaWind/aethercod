@@ -71,12 +71,17 @@ export default function ColorPicker({
       }
     };
     const closeOnResize = () => setPosition(null);
+    const scrollParent = trigger.current?.closest(".inspector-scroll");
+    scrollParent?.addEventListener("scroll", closeOnResize);
+    panel.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"], .wheel-trigger')
+      ?.focus({ preventScroll: true });
     window.addEventListener("pointerdown", closeOutside);
     window.addEventListener("keydown", closeWithEscape, true);
     window.addEventListener("resize", closeOnResize);
     return () => {
       window.removeEventListener("pointerdown", closeOutside);
       window.removeEventListener("keydown", closeWithEscape, true);
+      scrollParent?.removeEventListener("scroll", closeOnResize);
       window.removeEventListener("resize", closeOnResize);
     };
   }, [open]);
@@ -96,7 +101,16 @@ export default function ColorPicker({
     setHexInput(null);
     openedColor.current = selection;
     const below = window.innerHeight - bounds.bottom;
-    const above = below < 420 && bounds.top > below;
+    // Use the side of the inspector when the wheel cannot fit above or below.
+    if (Math.max(below, bounds.top) < 535) {
+      setPosition({
+        right: window.innerWidth - bounds.left + 10,
+        top: Math.max(8, Math.min(bounds.top - 48, window.innerHeight - 543)),
+        maxHeight: window.innerHeight - 16,
+      });
+      return;
+    }
+    const above = below < 535;
     setPosition({
       right: Math.max(8, window.innerWidth - bounds.right),
       maxHeight: (above ? bounds.top : below) - 15,
@@ -104,6 +118,12 @@ export default function ColorPicker({
         ? { bottom: window.innerHeight - bounds.top + 7 }
         : { top: bounds.bottom + 7 }),
     });
+  };
+
+  const applyColor = () => {
+    if (hexInput !== null) onChange(`#${hex.toUpperCase()}`);
+    setPosition(null);
+    trigger.current?.focus();
   };
 
   const setColor = (color: string) => {
@@ -129,6 +149,7 @@ export default function ColorPicker({
         className="color-picker-trigger"
         title={t("选择词条颜色")}
         aria-label={t("选择词条颜色")}
+        aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
         onClick={toggle}
@@ -145,6 +166,12 @@ export default function ColorPicker({
               <motion.div
                 ref={panel}
                 className="color-picker-popover glass-menu"
+                role="dialog"
+                aria-label={t("选择词条颜色")}
+                onBlur={event => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)
+                    && event.relatedTarget !== trigger.current) setPosition(null);
+                }}
                 style={position!}
                 {...glassSlide(4)}
                 transition={{ duration: 0.16 }}
@@ -249,6 +276,12 @@ export default function ColorPicker({
                           {t("十六进制")}
                           <input value={hexInput ?? selection}
                             onChange={(event) => setHexInput(event.target.value)}
+                          onKeyDown={event => {
+                            if (event.key === "Enter" && validHex && !event.nativeEvent.isComposing) {
+                              event.preventDefault();
+                              applyColor();
+                            }
+                          }}
                             aria-invalid={!validHex}
                             title={t("请输入六位十六进制颜色值")}
                             spellCheck={false} />
@@ -257,11 +290,7 @@ export default function ColorPicker({
                       <div className="color-picker-actions">
                         <button type="button" className="secondary-button" onClick={() => setColor(openedColor.current)}>{t("重置")}</button>
                         <button type="button" className="primary-button" disabled={!validHex}
-                          onClick={() => {
-                            if (hexInput !== null) onChange(`#${hex.toUpperCase()}`);
-                            setPosition(null);
-                            trigger.current?.focus();
-                          }}>{t("确认")}</button>
+                          onClick={applyColor}>{t("确认")}</button>
                       </div>
                     </motion.div>
                   )}

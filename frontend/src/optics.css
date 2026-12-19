@@ -1,12 +1,12 @@
-.app-shell :is(.toolbar, .timeline-view-header, .timeline-year-filters, .graph-toolbar, .create-dialog, .command-palette, .recent-library) {
+.app-shell :is(.toolbar, .timeline-view-header, .timeline-year-filters, .graph-toolbar, .create-dialog, .recent-library) {
   position: relative;
   isolation: isolate;
 }
-.app-shell :is(.toolbar, .create-dialog, .command-palette, .recent-library) {
+.app-shell :is(.toolbar, .create-dialog, .recent-library) {
   background: transparent;
   backdrop-filter: none;
 }
-.app-shell :is(.create-dialog, .command-palette, .recent-library) {
+.app-shell :is(.create-dialog, .recent-library) {
   border-color: transparent;
   box-shadow: none;
 }
@@ -193,13 +193,6 @@
 }
 .app-shell .palette-result-copy strong { font-size: 13px; color: var(--lg-panel-text); }
 .app-shell .palette-result-copy small { font-size: 11px; color: var(--lg-panel-secondary); }
-.app-shell .command-palette {
-  display: flex;
-  flex-direction: column;
-  max-height: 100%;
-}
-.app-shell .command-palette > :not(.palette-results) { flex-shrink: 0; }
-.app-shell .palette-results { min-height: 0; overscroll-behavior: contain; }
 .app-shell .modal-scrim:has(> .create-dialog) {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -211,5 +204,5 @@
 }
 .app-shell .create-dialog .dialog-actions button { min-width: 76px; min-height: 34px; }
 @media (max-height: 680px) {
-  .app-shell .modal-scrim:has(> :is(.create-dialog, .command-palette)) { padding-block: 20px; }
+  .app-shell .modal-scrim:has(> .create-dialog) { padding-block: 20px; }
 }

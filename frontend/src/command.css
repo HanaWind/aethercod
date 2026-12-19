@@ -1,0 +1,165 @@
+.command-wrap { position: relative; min-width: 0; }
+.command-surface {
+  position: absolute;
+  inset: 0;
+  container: command / inline-size;
+  width: 100%;
+  overflow: hidden;
+  height: 100%;
+  border: 1px solid var(--command-edge, var(--line-strong));
+  border-radius: var(--lg-control-radius);
+  color: var(--body);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.command-surface:focus-within { border-color: var(--lg-focus); }
+.command-trigger, .command-field {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+.command-trigger { justify-content: center; cursor: pointer; white-space: nowrap; }
+.app-shell:not(.motion-disabled) .command-surface .command-trigger { scale: 1; }
+.command-trigger:focus-visible { outline-offset: -2px; }
+.command-trigger > svg, .command-field > svg { flex: none; color: var(--muted); }
+.command-keys { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; }
+.command-key {
+  height: 18px;
+  min-width: 17px;
+  display: inline-grid;
+  place-items: center;
+  padding-inline: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--lg-inset);
+  color: var(--body);
+  font: inherit;
+  font-size: 10px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.command-key[data-held] {
+  background: color-mix(in srgb, var(--lg-focus) 26%, var(--lg-inset));
+  color: var(--text);
+  transition-duration: 75ms;
+}
+.command-field input {
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  color: var(--text);
+  background: transparent;
+}
+.command-field input::placeholder { color: var(--muted); }
+.command-field input::-webkit-search-cancel-button { appearance: none; }
+.app-shell .command-field input[type="search"]:focus { outline: none; box-shadow: none; }
+.command-close { display: grid; place-items: center; border-radius: 5px; }
+.command-close:hover .command-key { background: var(--lg-selection-fill); }
+.command-close > svg { display: none; }
+@container command (max-width: 156px) {
+  .command-field .command-close > svg { display: block; }
+  .command-field .command-close .command-key { display: none; }
+  .command-field .command-close { min-width: 19px; min-height: 22px; color: var(--muted); }
+  .command-field .command-close:hover { color: var(--text); background: var(--lg-selection-fill); }
+  .command-field input { font-size: 11px; }
+  .command-trigger .command-keys { display: none; }
+}
+@container command (max-width: 135px) {
+  .command-field > svg { display: none; }
+  .command-field { padding-inline: 7px 4px; gap: 2px; }
+  .command-trigger .command-label { font-size: 11px; }
+}
+@container command (max-width: 112px) {
+  .command-trigger .command-label { display: none; }
+}
+
+/* The two actions give up equal space to search, keeping the right edge fixed. */
+.library-actions {
+  --action-track: calc((100% - 10px) / 3);
+  display: grid;
+  grid-template-columns: var(--action-track) var(--action-track) minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  height: var(--control-height);
+  margin-top: 9px;
+  transition: grid-template-columns 300ms var(--ease-out), gap 270ms var(--ease-out);
+}
+.library-actions[data-searching="true"] { --action-track: var(--control-height); }
+.subtle-action, .entry-search .command-trigger {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 4px;
+  border-radius: 10px;
+  color: var(--lg-panel-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.subtle-action { border: 1px solid transparent; }
+.subtle-action:hover, .entry-search[data-open="false"] .command-surface:hover {
+  border-color: var(--line-strong);
+  background: var(--lg-inset);
+}
+.library-actions .subtle-action .sidebar-action-label {
+  text-overflow: clip;
+  max-width: 36px;
+  transition: max-width 260ms var(--ease-out), opacity var(--duration-fast) ease;
+}
+.library-actions[data-searching="true"] .subtle-action { gap: 0; }
+.library-actions[data-searching="true"] .subtle-action .sidebar-action-label { max-width: 0; opacity: 0; }
+.sidebar[data-collapsed="true"] .library-actions {
+  --action-track: 0px;
+  gap: 0;
+  height: var(--rail-size);
+  margin-top: 8px;
+}
+.subtle-action[inert] { overflow: hidden; opacity: 0; }
+.entry-search { height: 100%; }
+.entry-search .command-surface {
+  border-radius: 10px;
+  border-color: transparent;
+}
+.entry-search[data-open="true"] .command-surface {
+  border-color: color-mix(in srgb, var(--lg-focus) 65%, transparent);
+  background: var(--lg-inset);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--lg-focus) 15%, transparent);
+}
+.entry-search .command-trigger { padding: 0; overflow: hidden; }
+.entry-search .command-field { padding-inline: 8px 6px; gap: 5px; }
+.entry-search .command-field input { font-size: 11px; }
+.entry-search .command-key { min-width: 0; padding: 0 4px; }
+.entry-search[data-open="true"] .command-surface svg { color: var(--lg-focus); }
+
+/* Only the results float outside the sidebar, except on the icon rail. */
+.app-shell .command-palette {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  z-index: 48;
+  width: min(332px, calc(100vw - 72px));
+  overflow: hidden;
+  border: 1px solid var(--lg-hairline);
+  border-radius: 16px;
+  transform-origin: top left;
+  --lg-surface: color-mix(in srgb, var(--lg-overlay) 82%, var(--lg-panel-fill));
+  --lg-shadow-size: 0 14px 40px;
+}
+.command-palette > :not(.palette-results) { flex: none; }
+.command-palette .command-field {
+  height: 44px;
+  padding-inline: 13px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.app-shell .command-palette.glass-menu .command-field input[type="search"]:focus {
+  background: transparent;
+  box-shadow: none;
+}
+.command-palette .palette-results { min-height: 0; overscroll-behavior: contain; }
+.command-palette .palette-result { gap: 8px; padding-inline: 8px; }
+.command-palette .palette-type-icon { width: 28px; height: 28px; }
+.command-palette .palette-footer { font-size: 10px; }

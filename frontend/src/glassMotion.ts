@@ -1,10 +1,10 @@
+export const viewFadeTransition = { duration: .19, ease: [.22, 1, .36, 1] } as const;
 export const glassFade = {
+  transition: viewFadeTransition,
   initial: { "--lg-strength": 0 },
   animate: { "--lg-strength": 1 },
-  exit: { "--lg-strength": 0 },
+  exit: { "--lg-strength": 0, transition: { duration: .12 } },
 };
-
-export const viewFadeTransition = { duration: 0.19, ease: [0.22, 1, 0.36, 1] } as const;
 
 export function menuReveal(enabled: boolean, above = false) {
   const closed = { opacity: 0, y: above ? 5 : -5, scale: .97 };
@@ -18,8 +18,9 @@ export function menuReveal(enabled: boolean, above = false) {
 
 export function glassSlide(offset: number) {
   return {
-    initial: { ...glassFade.initial, marginTop: offset, marginBottom: -offset },
-    animate: { ...glassFade.animate, marginTop: 0, marginBottom: 0 },
-    exit: { ...glassFade.exit, marginTop: offset, marginBottom: -offset },
+    transition: viewFadeTransition,
+    initial: { ...glassFade.initial, y: offset },
+    animate: { ...glassFade.animate, y: 0 },
+    exit: { ...glassFade.exit, y: offset },
   };
 }
