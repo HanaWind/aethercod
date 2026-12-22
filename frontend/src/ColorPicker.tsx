@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { glassSlide } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 import { translate, type Language } from "./i18n";
 
 const PRESETS = [
@@ -31,6 +32,7 @@ export default function ColorPicker({
   language: Language;
   onChange: (value: string) => void;
 }) {
+  const { active } = useMotionPreferences();
   const [position, setPosition] = useState<{
     right: number;
     top?: number;
@@ -173,7 +175,7 @@ export default function ColorPicker({
                     && event.relatedTarget !== trigger.current) setPosition(null);
                 }}
                 style={position!}
-                {...glassSlide(4)}
+                {...(active.menus && glassSlide(4))}
                 transition={{ duration: 0.16 }}
               >
                 <div className="color-picker-heading">{t("预设色板")}</div>
@@ -205,10 +207,10 @@ export default function ColorPicker({
                   {expanded && (
                     <motion.div
                       className="wheel-panel"
-                      initial={{ height: 0, opacity: 0 }}
+                      initial={active.menus ? { height: 0, opacity: 0 } : false}
                       animate={{ height: "auto", opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.18 }}
+                      transition={{ duration: active.menus ? 0.18 : 0 }}
                     >
                       <div className="color-picker-heading">{t("RGB 色轮")}</div>
                       <div

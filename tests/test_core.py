@@ -11,6 +11,24 @@ def make_entity(service, type_id, name, **kwargs):
     return service.entities.save(entity)
 
 
+def test_validation_understands_named_note_targets_and_literal_examples(project):
+    _, service = project
+    make_entity(service, "person", "艾琳", aliases=["霜冠"])
+    make_entity(
+        service,
+        "person",
+        "作者",
+        notes=(
+            "[[艾琳]]、[[霜冠|守望者]]、[[未知]]、`[[示例]]`、$[[公式]]$\n"
+            "```md\n[[代码]]\n```\n"
+            "$$\n[[多行公式]]\n$$\n"
+            "[[另一项]]\n~~~\n[[未闭合示例]]"
+        ),
+    )
+    issues = service.validation.scan()
+    assert [item.token for item in issues if item.kind == "missing_wikilink"] == ["未知", "另一项"]
+
+
 def test_schema_and_entity_metadata_round_trip(project):
     conn, service = project
     type_id = service.taxonomy.list_types()[0].id

@@ -1,72 +1,28 @@
-import { HOVER_SCALE, NODE_HALF_HEIGHT } from "./graphLayout";
+import { isDenseGraph, LARGE_NEIGHBORHOOD, NODE_HALF_HEIGHT, OVERVIEW_NODE_THRESHOLD } from "./graphLayout";
+import { GraphCanvas } from "./graphCanvas";
+import { GraphDetails, type GraphStroke } from "./graphDetails";
 
 type Point = { x: number; y: number };
-type SceneNode = Point & { id: string; radius: number };
-type SceneEdge = { id: string; sourceId: string; targetId: string; index: number; count: number; labelWidth: number };
-type NodeView = SceneNode & { element: HTMLElement; mask: SVGRectElement };
-type EdgeView = SceneEdge & {
-  element: SVGGElement;
-  path: SVGPathElement;
-  gradient: SVGLinearGradientElement;
-  label: SVGGElement | null;
-  labelAnchor?: Point & { normalX: number; normalY: number };
-  offset?: number;
-  gradientDirty?: boolean;
-};
+type SceneNode = Point & { id: string; radius: number; color: string; name: string; type: string };
+type SceneEdge = { sourceId: string; targetId: string; index: number; count: number; label: string; labelWidth: number };
+type NodeView = SceneNode & { element: HTMLElement };
+type EdgeView = SceneEdge & GraphStroke;
 type Move = { node: NodeView; from: Point; to: Point; bend: Point };
 
-const labelOffsets = [0, 18, -18, 32, -32, 46, -46, 60, -60];
-const labelScale = 1.02;
 const easedLayout = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
-
-// Index occupied rectangles in world coordinates. Panning and zooming within
-// one label visibility level do not require another placement pass.
-type Box = { left: number; right: number; top: number; bottom: number };
-const rowHeight = 32;
-
-class LabelSpace {
-  private rows = new Map<number, Box[]>();
-
-  constructor(nodes: Iterable<SceneNode>) {
-    for (const node of nodes) {
-      const width = node.radius * HOVER_SCALE;
-      const height = NODE_HALF_HEIGHT * HOVER_SCALE;
-      this.reserve({ left: node.x - width, right: node.x + width, top: node.y - height, bottom: node.y + height });
-    }
-  }
-
-  private reserve(box: Box) {
-    for (let i = Math.floor(box.top / rowHeight); i <= Math.floor(box.bottom / rowHeight); i++) {
-      const row = this.rows.get(i);
-      if (row) row.push(box);
-      else this.rows.set(i, [box]);
-    }
-  }
-
-  tryLabel(x: number, y: number, width: number) {
-    const radius = width / 2 + 3;
-    const left = x - radius, right = x + radius, top = y - 12, bottom = y + 12;
-    for (let i = Math.floor(top / rowHeight); i <= Math.floor(bottom / rowHeight); i++) {
-      const row = this.rows.get(i);
-      if (!row) continue;
-      for (const box of row) {
-        if (left < box.right && right > box.left && top < box.bottom && bottom > box.top) return false;
-      }
-    }
-    this.reserve({ left, right, top, bottom });
-    return true;
-  }
-}
 
 export class GraphScene {
   private world: HTMLDivElement | null = null;
   private nodeLayer: HTMLElement | null = null;
-  private svg: SVGSVGElement | null = null;
-  private mask: SVGMaskElement | null = null;
+  private surface: GraphCanvas | null = null;
+  private litNodes = new Set<string>();
+  private overviewLit?: ReadonlySet<string>;
+  private hoverLeaveTimer?: number;
   private nodes = new Map<string, NodeView>();
   private edges: EdgeView[] = [];
   private adjacent = new Map<string, Set<EdgeView>>();
   private dirtyEdges = new Set<EdgeView>();
+  private geometryChanged = false;
   private moves: Move[] = [];
   private start = 0;
   private duration = 0;
@@ -74,9 +30,10 @@ export class GraphScene {
   private frame = 0;
   private cameraTick: ((now: number) => void) | null = null;
   private cameraDirty = false;
-  private viewportSizeDirty = false;
   private spotlightDirty = false;
-  private labelsDirty = false;
+  private focusDirty = false;
+  private details?: GraphDetails;
+  private maxScale = 1;
   private scale = 1;
   private width = 0;
   private height = 0;
@@ -90,22 +47,25 @@ export class GraphScene {
 
   attach(world: HTMLDivElement, nodes: SceneNode[], edges: SceneEdge[], basis: number, showLocalLabels: boolean, duration: number, curved: boolean) {
     this.cancelMotion();
-    this.world = world;
+    if (this.world !== world) {
+      this.surface?.dispose();
+      this.surface = new GraphCanvas(world.querySelector(".graph-canvas")!, () => {
+        this.cameraDirty = true;
+        this.schedule();
+      });
+      this.world = world;
+    }
     this.nodeLayer = world.querySelector(".graph-node-layer");
-    this.svg = world.querySelector(".graph-canvas");
-    this.mask = world.querySelector("mask");
     this.basis = basis;
     this.showLocalLabels = showLocalLabels;
-    const masks = new Map(Array.from(world.querySelectorAll<SVGRectElement>("[data-mask-node]"), (element) => [element.dataset.maskNode, element]));
     const elements = new Map(Array.from(world.querySelectorAll<HTMLElement>("[data-graph-position]"), (element) => [element.dataset.graphPosition, element]));
     const oldNodes = this.nodes;
     this.nodes = new Map();
     for (const target of nodes) {
       const element = elements.get(target.id);
-      const mask = masks.get(target.id);
-      if (!element || !mask) continue;
+      if (!element) continue;
       const previous = oldNodes.get(target.id);
-      const node = { ...target, element, mask };
+      const node = { ...target, element };
       if (previous && this.dragged === node.id) {
         node.x = previous.x;
         node.y = previous.y;
@@ -117,18 +77,18 @@ export class GraphScene {
         } });
         node.x = previous.x;
         node.y = previous.y;
-        element.style.willChange = "transform";
+        if (!isDenseGraph(nodes.length, edges.length)) element.style.willChange = "transform";
       }
       this.nodes.set(node.id, node);
     }
-    const groups = new Map(Array.from(world.querySelectorAll<SVGGElement>("[data-graph-edge]"), (element) => [element.dataset.graphEdge, element]));
-    const labels = new Map(Array.from(world.querySelectorAll<SVGGElement>("[data-edge-label]"), label => [label.dataset.edgeLabel, label]));
-    this.edges = edges.flatMap((edge) => {
-      const element = groups.get(edge.id);
-      const path = element?.querySelector("path");
-      const gradient = element?.querySelector("linearGradient");
-      return element && path && gradient ? [{ ...edge, element, path, gradient, label: labels.get(edge.id) ?? null }] : [];
-    });
+    this.edges = [];
+    this.geometryChanged = true;
+    for (const edge of edges) {
+      const source = this.nodes.get(edge.sourceId), target = this.nodes.get(edge.targetId);
+      if (!source || !target) continue;
+      this.edges.push({ ...edge, source, target, controlX: 0, controlY: 0,
+        density: 0, anchor: { x: 0, y: 0 } });
+    }
     this.adjacent.clear();
     this.dirtyEdges.clear();
     for (const edge of this.edges) {
@@ -144,7 +104,6 @@ export class GraphScene {
     this.duration = duration;
     this.curved = curved;
     this.cameraDirty = true;
-    this.viewportSizeDirty = true;
     this.flush();
   }
 
@@ -159,7 +118,7 @@ export class GraphScene {
   finishDrag() {
     if (!this.dragged) return;
     this.dragged = "";
-    this.labelsDirty = true;
+    this.geometryChanged = true;
     this.schedule();
   }
 
@@ -171,15 +130,21 @@ export class GraphScene {
   }
 
   private place(node: NodeView, x: number, y: number) {
+    // The overview also contains isolated cards with no incident edges.
+    this.geometryChanged = true;
     node.x = x;
     node.y = y;
     const left = x - node.radius;
     const top = y - NODE_HALF_HEIGHT;
-    // The camera transforms the whole node layer. Only layout/drag changes
-    // touch individual cards, in the same world coordinates as the SVG mask.
-    node.element.style.transform = `translate(${left}px, ${top}px)`;
-    node.mask.setAttribute("x", String(left));
-    node.mask.setAttribute("y", String(top));
+    // Only layout and drag change individual cards. The camera moves their parent.
+    if (this.nodes.size >= OVERVIEW_NODE_THRESHOLD) {
+      node.element.style.transform = "";
+      node.element.style.left = left + "px";
+      node.element.style.top = top + "px";
+    } else {
+      node.element.style.left = node.element.style.top = "";
+      node.element.style.transform = `translate(${left}px, ${top}px)`;
+    }
     for (const edge of this.adjacent.get(node.id) ?? []) this.dirtyEdges.add(edge);
   }
 
@@ -191,14 +156,11 @@ export class GraphScene {
     if (tick) this.schedule();
   }
 
-  setCamera(center: Point, scale: number, width: number, height: number) {
+  setCamera(center: Point, scale: number, width: number, height: number, maxScale: number) {
     // Opening a menu or typing in the filter doesn't move the camera.
-    if (!scale || (this.scale === scale && this.width === width && this.height === height &&
+    if (!scale || (this.scale === scale && this.maxScale === maxScale && this.width === width && this.height === height &&
         this.center.x === center.x && this.center.y === center.y)) return;
-    if ((this.scale >= labelScale) !== (scale >= labelScale)) {
-      this.labelsDirty = true;
-    }
-    this.viewportSizeDirty ||= this.scale !== scale || this.width !== width || this.height !== height;
+    this.maxScale = maxScale;
     this.center = center;
     this.scale = scale;
     this.width = width;
@@ -215,7 +177,18 @@ export class GraphScene {
   }
 
   setHovered(id: string) {
+    window.clearTimeout(this.hoverLeaveTimer);
     if (this.hovered === id) return;
+    // Bridge the small gaps between cards without flashing the whole graph
+    // back to full brightness while the pointer is traveling to a neighbor.
+    if (!id) {
+      this.hoverLeaveTimer = window.setTimeout(() => {
+        this.hovered = "";
+        this.spotlightDirty = true;
+        this.schedule();
+      }, isDenseGraph(this.nodes.size, this.edges.length) ? 60 : 40);
+      return;
+    }
     this.hovered = id;
     this.spotlightDirty = true;
     this.schedule();
@@ -229,79 +202,46 @@ export class GraphScene {
 
   private applySpotlight(force = false) {
     this.spotlightDirty = false;
-    const next = this.menuTarget || this.hovered || (this.nodes.has(this.centered) ? this.centered : "");
+    const next = [this.menuTarget, this.hovered, this.centered].find(id => this.nodes.has(id)) ?? "";
+    this.focusDirty = true;
     if (!force && this.spotlight === next) return;
     this.spotlight = next;
-    const highlighted = this.adjacent.get(this.spotlight);
-    const neighbors = new Set([this.spotlight]);
-    for (const edge of highlighted ?? []) {
+    const neighbors = new Set<string>();
+    if (next) neighbors.add(next);
+    for (const edge of this.adjacent.get(next) ?? []) {
       neighbors.add(edge.sourceId);
       neighbors.add(edge.targetId);
     }
-    for (const node of this.nodes.values()) {
-      node.element.classList.toggle("is-spotlight", node.id === this.spotlight);
-      node.element.classList.toggle("is-neighbor", node.id !== this.spotlight && neighbors.has(node.id));
-      node.element.classList.toggle("is-dimmed", Boolean(this.spotlight) && !neighbors.has(node.id));
+    // In overview mode the canvas already dims passive cards. Avoid restyling
+    // every hit target when the pointer enters or leaves the graph.
+    this.nodeLayer?.classList.toggle("has-spotlight", Boolean(next) && this.nodes.size < OVERVIEW_NODE_THRESHOLD);
+    // Do not reveal hidden text on thousands of buttons during hover. The
+    // foreground canvas paints this neighborhood independently of the cards.
+    this.overviewLit = this.nodes.size >= OVERVIEW_NODE_THRESHOLD && next ? neighbors : undefined;
+    const domNodes = this.overviewLit && neighbors.size > LARGE_NEIGHBORHOOD ? new Set([next]) : neighbors;
+    for (const id of new Set([...this.litNodes, ...domNodes])) {
+      const node = this.nodes.get(id);
+      if (!node) continue;
+      node.element.classList.toggle("is-spotlight", id === next);
+      node.element.classList.toggle("is-neighbor", id !== next && domNodes.has(id));
     }
-    for (const edge of this.edges) {
-      edge.element.classList.toggle("is-highlighted", Boolean(highlighted?.has(edge)));
-      edge.element.classList.toggle("is-dimmed", Boolean(this.spotlight) && !highlighted?.has(edge));
-    }
-    this.labelsDirty = true;
+    this.litNodes = domNodes;
   }
 
   private updateGeometry(edge: EdgeView) {
-    const source = this.nodes.get(edge.sourceId);
-    const target = this.nodes.get(edge.targetId);
-    if (!source || !target) return;
+    const { source, target } = edge;
     const dx = target.x - source.x;
     const dy = target.y - source.y;
     const length = Math.hypot(dx, dy) || 1;
     const normalX = -dy / length;
     const normalY = dx / length;
-    const direction = source.id < target.id ? 1 : -1;
+    const direction = edge.sourceId < edge.targetId ? 1 : -1;
     const offset = Math.min(.014 * this.basis, length * .13) *
       (edge.count === 1 ? direction : (edge.index - (edge.count - 1) / 2) * direction * 1.6);
-    const controlX = (source.x + target.x) / 2 + normalX * offset;
-    const controlY = (source.y + target.y) / 2 + normalY * offset;
-    edge.path.setAttribute("d", `M ${source.x} ${source.y} Q ${controlX} ${controlY} ${target.x} ${target.y}`);
-    edge.gradientDirty = true;
-    if (edge.label) edge.labelAnchor = {
-      x: (source.x + 2 * controlX + target.x) / 4, y: (source.y + 2 * controlY + target.y) / 4,
-      normalX, normalY,
-    };
-  }
-
-  private drawEdge(edge: EdgeView, space?: LabelSpace) {
-    const moved = this.dirtyEdges.has(edge);
-    if (moved) this.updateGeometry(edge);
-    const highlighted = edge.sourceId === this.spotlight || edge.targetId === this.spotlight;
-    if (highlighted && edge.gradientDirty) {
-      const source = this.nodes.get(edge.sourceId)!;
-      const target = this.nodes.get(edge.targetId)!;
-      edge.gradient.setAttribute("x1", String(source.x));
-      edge.gradient.setAttribute("y1", String(source.y));
-      edge.gradient.setAttribute("x2", String(target.x));
-      edge.gradient.setAttribute("y2", String(target.y));
-      edge.gradientDirty = false;
-    }
-    if (!edge.label || !edge.labelAnchor) return;
-    const showLabel = highlighted || (!this.spotlight && (this.showLocalLabels || this.scale >= labelScale));
-    if (!showLabel) {
-      edge.label.classList.toggle("is-hidden", true);
-      edge.offset = undefined;
-      return;
-    }
-    const { x, y, normalX, normalY } = edge.labelAnchor;
-    const previous = edge.offset;
-    if (space) {
-      edge.offset = labelOffsets.find(shift =>
-        space.tryLabel(x + normalX * shift, y + normalY * shift, edge.labelWidth));
-    }
-    edge.label.classList.toggle("is-hidden", edge.offset === undefined);
-    if (!moved && previous === edge.offset) return;
-    const shift = edge.offset ?? 0;
-    edge.label.setAttribute("transform", `translate(${x + normalX * shift} ${y + normalY * shift})`);
+    edge.controlX = (source.x + target.x) / 2 + normalX * offset;
+    edge.controlY = (source.y + target.y) / 2 + normalY * offset;
+    edge.anchor.x = (source.x + 2 * edge.controlX + target.x) / 4;
+    edge.anchor.y = (source.y + 2 * edge.controlY + target.y) / 4;
   }
 
   private basis = 1400;
@@ -318,27 +258,10 @@ export class GraphScene {
     if (!this.world) return;
     if (this.cameraTick) this.schedule();
     if (this.spotlightDirty) this.applySpotlight();
-    if (this.cameraDirty) {
-      const width = this.width / this.scale;
-      const height = this.height / this.scale;
-      const x = this.center.x - width / 2;
-      const y = this.center.y - height / 2;
-      // Keep the SVG and its mask rasterized at viewport size even at maximum zoom.
-      if (width > 0 && height > 0) this.svg?.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
-      const margin = 24 / this.scale;
-      if (this.mask && width > 0 && height > 0) {
-        this.setMaskBound("x", x - margin);
-        this.setMaskBound("y", y - margin);
-        if (this.viewportSizeDirty) {
-          this.setMaskBound("width", width + 2 * margin);
-          this.setMaskBound("height", height + 2 * margin);
-        }
-      }
-      if (this.nodeLayer) {
-        this.nodeLayer.style.transform = `translate(${-x * this.scale}px, ${-y * this.scale}px) scale(${this.scale})`;
-      }
-      this.cameraDirty = false;
-      this.viewportSizeDirty = false;
+    if (this.cameraDirty && this.nodeLayer) {
+      const x = this.width / 2 - this.center.x * this.scale;
+      const y = this.height / 2 - this.center.y * this.scale;
+      this.nodeLayer.style.transform = `translate(${x}px, ${y}px) scale(${this.scale})`;
     }
     const moving = this.moves.length > 0;
     if (moving) {
@@ -351,22 +274,31 @@ export class GraphScene {
       if (progress === 1) this.cancelMotion();
       else this.schedule();
     }
-    if (this.labelsDirty || (moving && !this.moves.length && !this.dragged)) {
-      const showLabels = this.showLocalLabels || this.spotlight || this.scale >= labelScale;
-      const space = showLabels ? new LabelSpace(this.nodes.values()) : undefined;
-      for (const edge of this.edges) this.drawEdge(edge, space);
-    } else {
-      for (const edge of this.dirtyEdges) this.drawEdge(edge);
+    const geometryChanged = this.geometryChanged;
+    const settled = !this.moves.length && !this.dragged;
+    if (geometryChanged) {
+      for (const edge of this.dirtyEdges) this.updateGeometry(edge);
+      this.details = settled ? new GraphDetails(this.nodes.values(), this.edges, this.adjacent) : undefined;
     }
+    if (geometryChanged || this.cameraDirty || this.focusDirty) {
+      this.details?.setMaxScale(this.maxScale);
+      const highlighted = this.adjacent.get(this.spotlight);
+      const overview = this.nodes.size >= OVERVIEW_NODE_THRESHOLD;
+      this.nodeLayer?.classList.toggle("is-overview", overview);
+      this.surface?.draw({
+        cards: overview ? this.nodes : null, settled,
+        overviewLit: this.overviewLit, hover: this.hovered === this.spotlight ? this.hovered : "",
+        edges: this.edges, highlighted,
+        spotlight: Boolean(this.spotlight), details: this.details, showLocalLabels: this.showLocalLabels,
+        center: this.center, scale: this.scale,
+        width: this.width, height: this.height, geometryChanged, cameraChanged: this.cameraDirty,
+      });
+    }
+    this.cameraDirty = false;
+    this.geometryChanged = false;
     this.dirtyEdges.clear();
-    this.labelsDirty = false;
+    this.focusDirty = false;
   };
-
-  private setMaskBound(name: string, value: number) {
-    const text = String(value);
-    this.mask?.setAttribute(name, text);
-    this.mask?.firstElementChild?.setAttribute(name, text);
-  }
 
   cancelMotion() {
     for (const { node } of this.moves) node.element.style.removeProperty("will-change");
@@ -378,7 +310,18 @@ export class GraphScene {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.world = null;
-    this.svg = null;
+    window.clearTimeout(this.hoverLeaveTimer);
+    this.surface?.dispose();
+    this.surface = null;
+    this.details = undefined;
+    this.nodes.clear();
+    this.edges = [];
+    this.adjacent.clear();
+    this.litNodes.clear();
+    this.overviewLit = undefined;
+    this.dirtyEdges.clear();
+    this.hovered = "";
+    this.dragged = "";
     this.nodeLayer?.classList.remove("is-zooming");
     this.nodeLayer = null;
     this.cameraTick = null;

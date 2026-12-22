@@ -1,6 +1,6 @@
 import { AnimatePresence, useIsPresent } from "framer-motion";
 import { BookOpen, Network, Trash2 } from "lucide-react";
-import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import type { GraphNode } from "./api";
 import GooActions, { type GooAction } from "./GooActions";
 import type { GraphScene } from "./graphScene";
@@ -12,16 +12,17 @@ const clamp = (x: number, low: number, high: number) => Math.max(low, Math.min(x
 
 // The graph is clipped and zoomable. Work in screen pixels, using the part of
 // the node still visible, and reserve room for both hover and spring overshoot.
-function placeActions(node: DOMRect, canvas: DOMRect) {
+function placeActions(node: DOMRect, canvas: DOMRect, zoom: number) {
   const margin = 28;
   const overshoot = 1.2;
-  const x = clamp((Math.max(node.left, canvas.left) + Math.min(node.right, canvas.right)) / 2 - canvas.left,
-    margin, canvas.width - margin);
-  const y = clamp((Math.max(node.top, canvas.top) + Math.min(node.bottom, canvas.bottom)) / 2 - canvas.top,
-    margin, canvas.height - margin);
-  const left = (x - margin) / overshoot, right = (canvas.width - x - margin) / overshoot;
-  const top = (y - margin) / overshoot, bottom = (canvas.height - y - margin) / overshoot;
-  const dx = Math.max(78, node.width / 2 + 34), dy = Math.max(78, node.height / 2 + 34);
+  const width = canvas.width / zoom, height = canvas.height / zoom;
+  const x = clamp(((Math.max(node.left, canvas.left) + Math.min(node.right, canvas.right)) / 2 - canvas.left) / zoom,
+    margin, width - margin);
+  const y = clamp(((Math.max(node.top, canvas.top) + Math.min(node.bottom, canvas.bottom)) / 2 - canvas.top) / zoom,
+    margin, height - margin);
+  const left = (x - margin) / overshoot, right = (width - x - margin) / overshoot;
+  const top = (y - margin) / overshoot, bottom = (height - y - margin) / overshoot;
+  const dx = Math.max(78, node.width / zoom / 2 + 34), dy = Math.max(78, node.height / zoom / 2 + 34);
   const inwardX = right > left ? dx : -dx;
   const inwardY = bottom > top ? dy : -dy;
   const sideRoom = Math.max(left, right) >= dx;
@@ -64,7 +65,9 @@ function Menu({ target, scene, actions, close, motionEnabled }: {
     const canvas = root?.parentElement;
     const anchor = scene.getPoint(node.id)?.element;
     if (!present || !root || !canvas || !anchor) return;
-    const align = () => setPlacement(placeActions(anchor.getBoundingClientRect(), canvas.getBoundingClientRect()));
+    const align = () => setPlacement(placeActions(
+      anchor.getBoundingClientRect(), canvas.getBoundingClientRect(), canvas.currentCSSZoom || 1,
+    ));
     align();
     scene.setMenuTarget(node.id);
     // If a layout change was still finishing, follow the card as it settles.
@@ -96,7 +99,8 @@ function Menu({ target, scene, actions, close, motionEnabled }: {
 
   return (
     <div ref={menu} className="library-goo-menu graph-node-menu" role="menu" aria-label={node.name}
-      style={{ left: placement?.x, top: placement?.y }} inert={!present}
+      style={{ left: placement?.x, top: placement?.y,
+        "--node-color": scene.getPoint(node.id)?.color ?? node.color } as CSSProperties} inert={!present}
       onContextMenu={event => event.preventDefault()}
       onKeyDown={event => {
         if (event.key === "Escape" || event.key === "Tab") {

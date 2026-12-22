@@ -1,4 +1,5 @@
 import { Glass } from "glisse";
+import { motionOptions, useMotionPreferences } from "./MotionPreferences";
 import SidebarToggle from "./SidebarToggle";
 import { useActionDialog } from "./ActionDialog";
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
@@ -100,10 +101,8 @@ export default function SettingsView({
   onLanguageChange,
   onError,
   onSaved,
-  transitionsEnabled,
   timelineMode,
   onTimelineModeChange,
-  onTransitionsChange,
 }: {
   state: ProjectState;
   motionEnabled: boolean;
@@ -118,11 +117,10 @@ export default function SettingsView({
   onLanguageChange: (language: Language) => void;
   onError: (message: string) => void;
   onSaved: () => void;
-  transitionsEnabled: boolean;
   timelineMode: TimelineMode;
   onTimelineModeChange: (mode: TimelineMode) => void;
-  onTransitionsChange: (enabled: boolean) => void;
 }) {
+  const { settings, active, change, reduced } = useMotionPreferences();
   const actionDialog = useActionDialog();
   const [tab, setTab] = useState<"library" | "types">(initialTab);
   const [project, setProject] = useState(state.project);
@@ -154,6 +152,7 @@ export default function SettingsView({
     fieldDraft.description !== (savedField?.description ?? "") ||
     fieldDraft.options !== (savedField?.options.join(", ") ?? "")
   );
+  const hasTypeChanges = selectedType !== undefined && (typeName !== selectedType.name || typeIcon !== selectedType.icon);
   const hasChanges =
     (project !== null && state.project !== null && (
       project.name !== state.project.name ||
@@ -163,16 +162,17 @@ export default function SettingsView({
     )) ||
     saveMode !== state.save_mode ||
     (saveMode === "interval" && saveInterval !== state.save_interval) ||
-    (selectedType !== undefined && (typeName !== selectedType.name || typeIcon !== selectedType.icon)) ||
-    newTypeName !== "" || hasFieldChanges;
+    hasTypeChanges || newTypeName !== "" || hasFieldChanges;
   useLayoutEffect(() => {
     onDirtyChange(hasChanges);
     return () => onDirtyChange(false);
   }, [hasChanges, onDirtyChange]);
 
+  // Saving a different form returns a fresh copy of the entire ProjectState.
+  // Object identity alone must not reset other, still unsaved forms.
   useEffect(() => {
     setProject(state.project);
-  }, [state.project]);
+  }, [state.project?.path, state.project?.name, state.project?.era_name, state.project?.author, state.project?.description]);
 
   useEffect(() => {
     setSaveMode(state.save_mode);
@@ -191,6 +191,9 @@ export default function SettingsView({
   useLayoutEffect(() => {
     setTypeName(selectedType?.name ?? "");
     setTypeIcon(selectedType?.icon ?? "✦");
+  }, [selectedType?.id, selectedType?.name, selectedType?.icon]);
+
+  useLayoutEffect(() => {
     setFieldDraft(selectedType ? emptyField(selectedType.id) : null);
     setFields([]);
     if (!selectedType) return;
@@ -206,16 +209,30 @@ export default function SettingsView({
     return () => {
       current = false;
     };
-  }, [selectedType, onError]);
+  }, [selectedType?.id, onError]);
 
   if (!project) return null;
+
+  const confirmDiscard = async (message: string) => (await actionDialog({
+    title: translate(language, "是否丢弃修改？"),
+    message: translate(language, message),
+    confirmLabel: translate(language, "放弃修改"),
+    danger: true,
+  })) !== null;
+
+  const canSwitchType = () => !(hasTypeChanges || hasFieldChanges) ||
+    confirmDiscard("切换类型会丢弃当前类型和字段表单的修改。");
 
   const saveProject = async (event: FormEvent) => {
     event.preventDefault();
     try {
       setSaving(true);
       const next = await desktopApi()?.update_project(project);
-      if (next) onProjectUpdated(next);
+      if (next) {
+        // The bridge trims whitespace, even if the stored value is unchanged.
+        setProject(next.project);
+        onProjectUpdated(next);
+      }
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -252,6 +269,8 @@ export default function SettingsView({
         typeIcon,
       );
       if (updated) {
+        setTypeName(updated.name);
+        setTypeIcon(updated.icon);
         setTypes((current) =>
           current.map((type) => (type.id === updated.id ? updated : type)),
         );
@@ -264,6 +283,7 @@ export default function SettingsView({
 
   const createType = async (event: FormEvent) => {
     event.preventDefault();
+    if (!(await canSwitchType())) return;
     try {
       const created = await desktopApi()?.create_type(newTypeName, newTypeIcon);
       if (created) {
@@ -294,7 +314,7 @@ export default function SettingsView({
       await desktopApi()?.delete_type(type.id);
       const next = types.filter((item) => item.id !== type.id);
       setTypes(next);
-      setSelectedTypeId(next[0]?.id ?? "");
+      if (selectedTypeId === type.id) setSelectedTypeId(next[0]?.id ?? "");
       await onChanged();
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
@@ -313,7 +333,8 @@ export default function SettingsView({
     }
   };
 
-  const editField = (field?: FieldDefinition) => {
+  const editField = async (field?: FieldDefinition) => {
+    if (hasFieldChanges && !(await confirmDiscard("切换字段会丢弃当前字段表单的修改。"))) return;
     fieldEditor.current?.scrollIntoView({ behavior: motionEnabled ? "smooth" : "instant", block: "start" });
     fieldEditor.current?.querySelector<HTMLInputElement>("input:enabled")?.focus({ preventScroll: true });
     setFieldDraft(
@@ -389,7 +410,9 @@ export default function SettingsView({
         className="taxonomy-choice"
         aria-pressed={selectedTypeId === type.id}
         title={name}
-        onClick={() => setSelectedTypeId(type.id)}
+        onClick={async () => {
+          if (type.id !== selectedTypeId && await canSwitchType()) setSelectedTypeId(type.id);
+        }}
       >
         <span aria-hidden="true">{Icon ? <Icon size={15} /> : type.icon}</span>
         <strong>{name}</strong>
@@ -584,12 +607,20 @@ export default function SettingsView({
             </div>
             <TimelineEraPreferences path={project.path} language={language} />
           </section>
-          <section className="settings-section">
-            <label className="settings-row">
-              <span className="settings-label">{translate(language, "界面过渡动画")}</span>
-              <input type="checkbox" role="switch" checked={transitionsEnabled}
-                onChange={(event) => onTransitionsChange(event.target.checked)} />
+          <section className="settings-section motion-preferences" aria-label={translate(language, "界面动效")}>
+            <label className="settings-row motion-preference">
+              <strong className="settings-label">{translate(language, "界面动效")}</strong>
+              <input type="checkbox" role="switch" name="all" checked={settings.all}
+                onChange={(event) => change("all", event.target.checked)} />
             </label>
+            {motionOptions.map(([option, label]) => (
+              <label key={option} className="settings-row motion-preference">
+                <span className="settings-label">{translate(language, label)}</span>
+                <input type="checkbox" role="switch" name={option} disabled={!settings.all}
+                  checked={settings[option]} onChange={event => change(option, event.target.checked)} />
+              </label>
+            ))}
+            {reduced && <p className="settings-description">{translate(language, "系统已开启减少动态效果，当前暂停播放动效。")}</p>}
           </section>
           <section className="settings-section">
             <div className="settings-section-title">
@@ -830,7 +861,7 @@ export default function SettingsView({
                             options={[
                               ...new Set([...Object.keys(FIELD_TYPES), fieldDraft.field_type]),
                             ].map((value) => ({ value, label: fieldTypeLabel(language, value) }))}
-                            revealMotion={motionEnabled}
+                            revealMotion={active.menus}
                             onChange={(field_type) =>
                               setFieldDraft({ ...fieldDraft, field_type })
                             }

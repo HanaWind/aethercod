@@ -52,6 +52,65 @@ def test_bridge_saves_favorites_and_graph_positions(tmp_path):
     assert (node["x"], node["y"]) == (-4.5, 8.25)
 
 
+def test_graph_uses_a_fixed_number_of_queries_and_only_visible_summaries(tmp_path):
+    api = BridgeAPI()
+    api.create_project(str(tmp_path / "graph-summary.aethercod"), "图谱", "纪年")
+    first = api.save_entity({**api.create_entity("person"), "name": "Zed", "notes": "secret"})
+    assert api._conn is not None
+    statements: list[str] = []
+
+    def read_graph():
+        statements.clear()
+        api._conn.set_trace_callback(statements.append)
+        try:
+            result = api.get_graph()
+        finally:
+            api._conn.set_trace_callback(None)
+        return result, len(statements)
+
+    _, initial_count = read_graph()
+    second = api.save_entity({**api.create_entity("place"), "name": "alpha", "is_favorite": True})
+    api.save_relation({"source_id": first["id"], "target_id": second["id"], "label": "居住"})
+    graph, query_count = read_graph()
+    assert query_count == initial_count
+    assert [node["name"] for node in graph["nodes"]] == ["alpha", "Zed"]
+    assert len(graph["edges"]) == 1
+    assert all("notes" not in node and "custom_fields" not in node for node in graph["nodes"])
+    summaries = api.get_state()["entities"]
+    assert summaries[0]["is_favorite"] is True
+    assert api.list_entities() == summaries
+    assert api.list_entities(type_id="person") == api.list_entities("secret") == summaries[1:]
+    api.set_type_hidden("place", True)
+    visible, hidden_count = read_graph()
+    assert hidden_count == query_count
+    assert [node["id"] for node in visible["nodes"]] == [first["id"]]
+    assert visible["edges"] == []
+    api.close_project()
+
+
+def test_note_navigation_and_backlinks_skip_literal_code_and_math(tmp_path):
+    api = BridgeAPI()
+    api.create_project(str(tmp_path / "notes.aethercod"), "手记", "纪年")
+
+    def entry(name, notes="", **kwargs):
+        return api.save_entity(
+            {**api.create_entity("person"), "name": name, "notes": notes, **kwargs}
+        )
+
+    target = entry("North Gate", aliases=["北门"])
+    link = f"[[{target['id']}|入口]]"
+    entry("名称", "[[north   gate]]")
+    entry("别名", "[[ 北门 |入口]] 和 [[北门]]")
+    entry("编号", link)
+    entry("示例", f"`{link}` 与 ``{link}``\n\n~~~md\n{link}\n~~~\n\n$Q={link}$\n\n$$\n{link}\n$$")
+    assert (
+        api.resolve_entity("NORTH gate")["id"] == api.resolve_entity("北门")["id"] == target["id"]
+    )
+    sources = api.get_entity(target["id"])["backlinks"]
+    assert sorted(row["name"] for row in sources) == sorted(["名称", "别名", "编号"])
+    api.close_project()
+
+
 def test_retired_polity_fields_stay_stored_but_are_hidden_from_editor(tmp_path):
     api = BridgeAPI()
     api.create_project(str(tmp_path / "polity-fields.aethercod"), "政权", "泰拉纪元")

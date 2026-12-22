@@ -1,4 +1,5 @@
-import { motion, useReducedMotionConfig, useSpring } from "framer-motion";
+import { motion, useSpring } from "framer-motion";
+import { useMotionPreferences } from "./MotionPreferences";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export default function ElasticScroll({
@@ -12,7 +13,7 @@ export default function ElasticScroll({
   const [overflowing, setOverflowing] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotionConfig();
+  const reduceMotion = !useMotionPreferences().active.pages;
 
   useLayoutEffect(() => {
     const element = container.current;

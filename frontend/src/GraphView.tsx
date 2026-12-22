@@ -17,6 +17,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -30,18 +31,24 @@ import GraphNodeMenu, { type NodeMenuHandle } from "./GraphNodeMenu";
 import type { EntitySummary, EntityType, GraphData, GraphNode } from "./api";
 import Dropdown from "./Dropdown";
 import CommandButton from "./CommandButton";
-import { degreeById, degreeScale, graphDistances, HOVER_SCALE, layoutGlobalConcentric, layoutLocalSectors, layoutTypeClusters, NODE_HALF_HEIGHT, nodeRadius, separateGraphNodes } from "./graphLayout";
+import {
+  degreeById, degreeScale, graphDistances, HOVER_SCALE, isDenseGraph, layoutGlobalConcentric,
+  layoutLocalSectors, layoutTypeClusters, NODE_HALF_HEIGHT, nodeRadius, restoreClusterPositions, separateGraphNodes,
+} from "./graphLayout";
 import { displayTypeName, translate, type Language } from "./i18n";
 import { GraphScene } from "./graphScene";
+import { useMotionPreferences } from "./MotionPreferences";
 
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 5;
 const cameraEase = cubicBezier(.22, 1, .36, 1);
 const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
 type Point = { x: number; y: number };
+type DragLayout = { graph: GraphData; positions: Record<string, Point> };
 type Camera = { center: Point | null; zoom: number };
 type LayoutMode = "cluster" | "concentric";
 const EMPTY_TYPES: string[] = [];
+const EMPTY_POSITIONS: Record<string, Point> = {};
 
 export default function GraphView({
   graph,
@@ -80,6 +87,7 @@ export default function GraphView({
   onDelete: (entityId: string, name: string) => void;
   onError: (message: string) => void;
 }) {
+  const { active } = useMotionPreferences();
   const t = (key: string) => translate(language, key);
   const percent = useMemo(() => new Intl.NumberFormat(language === "en" ? "en" : "zh-CN", {
     style: "percent",
@@ -89,9 +97,15 @@ export default function GraphView({
     () => new Map(types.map((type) => [type.id, displayTypeName(language, type)])),
     [types, language],
   );
-  const [positions, setPositions] = useState<Record<string, Point>>({});
+  const [clusterLayout, setClusterLayout] = useState<DragLayout | null>(null);
+  const [temporaryLayout, setTemporaryLayout] = useState<(DragLayout & { centerId: string; mode: LayoutMode }) | null>(null);
   const [layoutPreference, setLayoutPreference] = useState<{ centerId: string; mode: LayoutMode }>({ centerId: relatedEntityId, mode: relatedEntityId ? "concentric" : "cluster" });
   const layoutMode = layoutPreference.centerId === relatedEntityId ? layoutPreference.mode : relatedEntityId ? "concentric" : "cluster";
+  const globalCluster = layoutMode === "cluster" && !relatedEntityId;
+  const activeLayout = globalCluster ? clusterLayout
+    : temporaryLayout?.centerId === relatedEntityId && temporaryLayout.mode === layoutMode ? temporaryLayout : null;
+  // A refreshed graph already contains the persisted drag and may have a new coordinate basis.
+  const positions = activeLayout?.graph === graph ? activeLayout.positions : EMPTY_POSITIONS;
   const camera = useRef<Camera>({ center: null, zoom: 1 });
   const cameraTarget = useRef<Camera | null>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -103,7 +117,7 @@ export default function GraphView({
   const nextNodeDuration = useRef(0);
   const lastCameraFrame = useRef(0);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const fittedViewport = useRef<typeof viewport | null>(null);
+  const fittedViewport = useRef<{ size: typeof viewport; layout: GraphNode[] } | null>(null);
   const [centeredNodeId, setCenteredNodeId] = useState("");
   const [focusPositions, setFocusPositions] = useState<Record<string, Point>>({});
   const menu = useRef<NodeMenuHandle>(null);
@@ -128,13 +142,14 @@ export default function GraphView({
   const dragHoldTimer = useRef<number | undefined>(undefined);
   const previousLayout = useRef<GraphNode[] | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const lineMaskId = useId();
+  const [resetGraph, setResetGraph] = useState<GraphData | null>(null);
+  const restoreLayout = resetGraph !== graph;
   const hopInputId = useId();
   const degrees = useMemo(() => degreeById(graph.nodes, graph.edges), [graph.nodes, graph.edges]);
   // Keep the coordinate basis for stored manual positions and transitions between layouts.
   const WIDTH = Math.max(1400, Math.ceil(Math.sqrt(graph.nodes.length)) * 500);
   const HEIGHT = WIDTH;
-  const layouts = useMemo(() => {
+  const initialNodes = useMemo(() => {
     const normalize = (nodes: GraphNode[], anchored: boolean) => {
       if (!nodes.length) return nodes;
       const middleX = anchored ? 0 : (Math.min(...nodes.map(({ x }) => x)) + Math.max(...nodes.map(({ x }) => x))) / 2;
@@ -144,24 +159,28 @@ export default function GraphView({
         y: .5 + (node.y - middleY) / HEIGHT,
       }));
     };
-    return {
-      cluster: normalize(layoutTypeClusters(graph.nodes, graph.edges, degrees), false),
-      concentric: normalize(relatedEntityId
+    if (layoutMode === "concentric") {
+      return normalize(relatedEntityId
         ? layoutLocalSectors(graph.nodes, graph.edges, relatedEntityId, degrees)
-        : layoutGlobalConcentric(graph.nodes, graph.edges, degrees), Boolean(relatedEntityId)),
-    };
-  }, [WIDTH, HEIGHT, degrees, graph.nodes, graph.edges, relatedEntityId]);
-  const initialNodes = layouts[layoutMode];
+        : layoutGlobalConcentric(graph.nodes, graph.edges, degrees), Boolean(relatedEntityId));
+    }
+    const clustered = normalize(layoutTypeClusters(graph.nodes, graph.edges, degrees), false);
+    return restoreLayout && !relatedEntityId
+      ? restoreClusterPositions(clustered, graph.nodes, WIDTH, HEIGHT, degrees) : clustered;
+  }, [WIDTH, HEIGHT, degrees, graph.nodes, graph.edges, relatedEntityId, layoutMode, restoreLayout]);
   const viewScale = Math.min(1, viewport.width / 760, viewport.height / 560,
     viewport.height / (Math.sqrt(Math.max(1, graph.nodes.length)) * 100));
   const defaultCenter = useMemo(() => ({ x: WIDTH / 2, y: HEIGHT / 2 }), [WIDTH, HEIGHT]);
 
   const updateCamera = (next: Camera, panOnly = false) => {
     camera.current = next;
-    scene.setCamera(next.center ?? defaultCenter, viewScale * next.zoom, viewport.width, viewport.height);
+    scene.setCamera(next.center ?? defaultCenter, viewScale * next.zoom, viewport.width, viewport.height, viewScale * MAX_ZOOM);
     if (panOnly) return;
     const value = percent.format(next.zoom);
-    if (zoomOutput.current && zoomOutput.current.textContent !== value) zoomOutput.current.textContent = value;
+    // Replacing <output>'s children on every frame can invalidate selectors
+    // on the entire workspace. Keep the existing text node and update its data.
+    const text = zoomOutput.current?.firstChild;
+    if (text && text.nodeValue !== value) text.nodeValue = value;
     const title = t("缩放比例") + " " + value;
     if (zoomControls.current && zoomControls.current.title !== title) zoomControls.current.title = title;
     const targetZoom = cameraTarget.current?.zoom ?? next.zoom;
@@ -305,16 +324,34 @@ export default function GraphView({
   const hasViewport = viewScale > 0;
   // A single search result also shows just one entry and its neighbors.
   const showLocalLabels = Boolean(relatedEntityId) || selectedIds.length === 1;
+  const entityColors = useMemo(() => {
+    // Invalid imported colors must not throw in CanvasGradient.addColorStop.
+    const colors = new Map<string, string>();
+    const pen = document.createElement("canvas").getContext("2d");
+    for (const { id, color } of [...graph.nodes, ...entities]) {
+      if (!pen || /^#[\da-f]{6}$/i.test(color)) colors.set(id, color);
+      else {
+        pen.fillStyle = "#7c3aed";
+        pen.fillStyle = color;
+        colors.set(id, pen.fillStyle);
+      }
+    }
+    return colors;
+  }, [graph.nodes, entities]);
   const sceneNodes = useMemo(() => visibleGraph.nodes.map((node) => ({
-    id: node.id, x: node.x * WIDTH, y: node.y * HEIGHT,
+    id: node.id, x: node.x * WIDTH, y: node.y * HEIGHT, color: entityColors.get(node.id) ?? node.color,
+    name: node.name, type: typeNames.get(node.type_id) ?? translate(language, "词条"),
     radius: nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0),
-  })), [visibleGraph.nodes, WIDTH, HEIGHT, degrees]);
-  const sceneEdges = useMemo(() => visibleGraph.edges.map(({ edge, index, count, labelWidth }) => ({
-    id: edge.id, sourceId: edge.source_id, targetId: edge.target_id, index, count, labelWidth,
+  })), [visibleGraph.nodes, WIDTH, HEIGHT, degrees, entityColors, typeNames, language]);
+  const sceneEdges = useMemo(() => visibleGraph.edges.map(({ edge, index, count, label, labelWidth }) => ({
+    sourceId: edge.source_id, targetId: edge.target_id, index, count, label, labelWidth,
   })), [visibleGraph.edges]);
 
   useLayoutEffect(() => {
-    if (!world.current || !hasViewport) return;
+    if (!world.current || !hasViewport) {
+      scene.dispose();
+      return;
+    }
     const switching = previousLayout.current !== null && previousLayout.current !== initialNodes;
     previousLayout.current = initialNodes;
     const duration = switching ? 520 : nextNodeDuration.current;
@@ -325,11 +362,6 @@ export default function GraphView({
   useLayoutEffect(() => stopCameraAnimation, [viewport, viewScale, defaultCenter, motionEnabled, language]);
   useLayoutEffect(() => { updateCamera(camera.current); });
   useLayoutEffect(() => () => scene.dispose(), [scene]);
-
-  const entityColors = useMemo(
-    () => new Map([...graph.nodes, ...entities].map((entity) => [entity.id, entity.color])),
-    [graph.nodes, entities],
-  );
 
   useEffect(
     () => () => {
@@ -454,11 +486,17 @@ export default function GraphView({
     );
     const entries = Object.entries(targets);
     if (!entries.length) return;
-    void window.pywebview?.api
-      .save_graph_layout(targets)
-      .catch((reason: Error) => onError(reason.message));
     nextNodeDuration.current = 280;
-    setPositions((previous) => ({ ...previous, ...targets }));
+    // The database has a single position per entity, in global cluster space.
+    const nextLayout = { graph, positions: { ...positions, ...targets } };
+    if (globalCluster) {
+      setClusterLayout(nextLayout);
+      void window.pywebview?.api
+        .save_graph_layout(targets)
+        .catch((reason: Error) => onError(reason.message));
+    } else {
+      setTemporaryLayout({ ...nextLayout, centerId: relatedEntityId, mode: layoutMode });
+    }
   };
 
   const focusNode = (node: GraphNode) => {
@@ -486,9 +524,15 @@ export default function GraphView({
   };
 
   const switchLayout = (mode: LayoutMode) => {
-    if (layoutMode === mode && Object.keys(positions).length === 0) return;
-    if (layoutMode !== mode) resetFocus();
-    setPositions({});
+    if (layoutMode === mode && !Object.keys(positions).length &&
+        !(restoreLayout && globalCluster && graph.nodes.some(node => node.position_saved))) return;
+    resetFocus();
+    setTemporaryLayout(null);
+    if (!relatedEntityId) {
+      setResetGraph(graph);
+      setClusterLayout(null);
+    }
+    if (layoutMode === mode) lastFitScope.current = null;
     setLayoutPreference({ centerId: relatedEntityId, mode });
   };
 
@@ -531,7 +575,7 @@ export default function GraphView({
       zoom: clampZoom(fitScale / viewScale),
     };
     animateCamera(target, smooth ? 0.26 : 0);
-    fittedViewport.current = viewport;
+    fittedViewport.current = { size: viewport, layout: initialNodes };
   };
 
   const fitScope = useMemo(() => JSON.stringify([layoutMode, relatedEntityId, [...visibleNodeIds].sort()]),
@@ -540,8 +584,9 @@ export default function GraphView({
   useLayoutEffect(() => {
     if (!viewScale) return;
     if (lastFitScope.current === fitScope) {
-      // Follow sidebar and toolbar size changes only while still in fit mode.
-      if (fittedViewport.current && fittedViewport.current !== viewport) fit(false);
+      // A refresh can change positions without changing any visible IDs.
+      const fitted = fittedViewport.current;
+      if (fitted && (fitted.size !== viewport || fitted.layout !== initialNodes)) fit(false);
       return;
     }
     if (!visibleNodeIds.size) {
@@ -561,6 +606,9 @@ export default function GraphView({
 
   const nodeCount = visibleGraph.nodes.length;
   const edgeCount = visibleGraph.edges.length;
+  const dense = isDenseGraph(nodeCount, edgeCount);
+  const Presence = dense ? Fragment : AnimatePresence;
+  const Card = dense ? "div" : motion.div;
   const nodesText = language === "en" ? plural(nodeCount, "node") : `${nodeCount} 实体`;
   const edgesText = language === "en" ? plural(edgeCount, "relationship") : `${edgeCount} 关系`;
   const stats = `${nodesText} · ${edgesText}`;
@@ -603,6 +651,7 @@ export default function GraphView({
               <button type="button" className="graph-control graph-full-button"
                 title={t("返回完整图谱")} aria-label={t("返回完整图谱")}
                 onClick={() => {
+                  resetFocus();
                   setHopValue(null);
                   setTypeSelection({ centerId: "", ids: EMPTY_TYPES });
                   setFilterQuery("");
@@ -628,7 +677,7 @@ export default function GraphView({
 
         <div className="graph-toolbar-actions">
           <div className="graph-types graph-tool-group">
-            <Dropdown multiple label={t("按词条类型筛选")} placeholder={t("全部类型")} revealMotion={motionEnabled}
+            <Dropdown multiple label={t("按词条类型筛选")} placeholder={t("全部类型")} revealMotion={active.menus}
               clearLabel={t("清除类型筛选")}
               value={typeFilters}
               options={types.map((type) => ({ value: type.id, label: displayTypeName(language, type) }))}
@@ -636,7 +685,7 @@ export default function GraphView({
             />
             {!lockedCenter && (
               <CommandButton label={t("筛选关系网词条")} placeholder={t("搜索实体…")}
-                open={filterOpen} query={filterQuery} active={selectedIds.length > 0} motionEnabled={motionEnabled}
+                open={filterOpen} query={filterQuery} active={selectedIds.length > 0} motionEnabled={active.menus}
                 closeLabel={t("关闭")}
                 onOpenChange={setFilterOpen} onQueryChange={setFilterQuery}
                 onSubmit={() => { if (filterOptions[0]) selectFilter(filterOptions[0].id); }}>
@@ -760,71 +809,30 @@ export default function GraphView({
         onPointerCancel={() => { finishPan(); finishDrag(); }}>
         {visibleGraph.nodes.length && hasViewport ? (
           <div className="graph-viewport" ref={world}>
-          <svg
-            className="graph-canvas"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            <defs>
-                {/* Mask edges while the node cards enter or leave the scene. */}
-                <mask id={lineMaskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
-                  <rect fill="white" />
-                  {visibleGraph.nodes.map((node) => (
-                    <rect key={node.id}
-                      data-mask-node={node.id}
-                      width={2 * nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0)}
-                      height={2 * NODE_HALF_HEIGHT} rx={12} fill="black" />
-                  ))}
-                </mask>
-              </defs>
-              <g mask={`url(#${lineMaskId})`}>
-                <AnimatePresence initial={false}>
-                  {visibleGraph.edges.map(({ edge }) => {
-                    const gradientId = lineMaskId + "-" + edge.id;
-                    return (
-                      <motion.g key={edge.id} className="graph-edge" data-graph-edge={edge.id}
-                        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        transition={{ duration: motionEnabled ? .17 : 0 }}>
-                        <defs>
-                          <linearGradient id={gradientId} gradientUnits="userSpaceOnUse">
-                            <stop stopColor={entityColors.get(edge.source_id)} />
-                            <stop offset="100%" stopColor={entityColors.get(edge.target_id)} />
-                          </linearGradient>
-                        </defs>
-                        <path style={{ "--graph-edge-gradient": "url(#" + gradientId + ")" } as CSSProperties} />
-                      </motion.g>
-                    );
-                  })}
-                </AnimatePresence>
-                {/* Draw labels last so other edges never run over their text. */}
-                {visibleGraph.edges.map(({ edge, label, labelWidth }) => label && (
-                  <g key={edge.id} data-edge-label={edge.id} className="graph-edge-label is-hidden">
-                    <rect x={-labelWidth / 2} y={-9} width={labelWidth} height={18} rx={9} />
-                    <text dominantBaseline="central">{label}</text>
-                  </g>
-                ))}
-              </g>
-          </svg>
-          <div className="graph-node-layer" role="group"
+          <div className="graph-canvas" aria-hidden="true" />
+          <div className="graph-node-layer" data-dense={dense} role="group"
+            style={{ width: WIDTH, height: HEIGHT }}
             aria-label={t(relatedEntityId ? "词条关联图谱" : "词条关系网")}>
-              <AnimatePresence initial={false}>
+              <Presence {...dense ? {} : { initial: false }}>
                 {visibleGraph.nodes.map((node) => {
                 const radius = nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0);
                 return (
                 <div key={node.id} className="graph-node-position" data-graph-position={node.id}
                   data-search-match={searchMatches.has(node.id) || undefined}
                   data-centered={node.id === centeredNodeId} style={{ width: 2 * radius, height: 2 * NODE_HALF_HEIGHT }}>
-                <motion.div className="graph-node graph-node-glass"
+                <Card className="graph-node graph-node-glass"
                   data-node-id={node.id}
                   data-centered={node.id === centeredNodeId}
-                  initial={motionEnabled ? { scale: .94, opacity: 0 } : false}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: .94, opacity: 0, transition: { duration: motionEnabled ? .12 : 0 } }}
-                  whileHover={motionEnabled ? { scale: HOVER_SCALE } : undefined}
-                  transition={motionEnabled ? {
-                    scale: { type: "spring", stiffness: 320, damping: 28 },
-                    opacity: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
-                  } : { duration: 0 }}
+                  {...dense ? {} : {
+                    initial: motionEnabled ? { scale: .94, opacity: 0 } : false as const,
+                    animate: { scale: 1, opacity: 1 },
+                    exit: { scale: .94, opacity: 0, transition: { duration: motionEnabled ? .12 : 0 } },
+                    whileHover: active.feedback ? { scale: HOVER_SCALE } : undefined,
+                    transition: motionEnabled || active.feedback ? {
+                      scale: { type: "spring" as const, stiffness: 320, damping: 28 },
+                      opacity: { duration: 0.2, ease: [.22, 1, .36, 1] as const },
+                    } : { duration: 0 },
+                  }}
                   style={{
                     "--node-color": entityColors.get(node.id) ?? node.color,
                     "--graph-scale": 1,
@@ -882,10 +890,10 @@ export default function GraphView({
                       </span>
                     </span>
                   </button>
-                </motion.div>
+                </Card>
                 </div>
               ); })}
-              </AnimatePresence>
+              </Presence>
           </div>
           </div>
         ) : (
@@ -900,7 +908,7 @@ export default function GraphView({
             )}
           </div>
         )}
-        <GraphNodeMenu ref={menu} scene={scene} language={language} motionEnabled={motionEnabled} writable={writable}
+        <GraphNodeMenu ref={menu} scene={scene} language={language} motionEnabled={active.menus} writable={writable}
           onGraph={openNode} onSelect={id => { resetFocus(); onSelect(id); }} onDelete={onDelete} />
       </div>
     </div>

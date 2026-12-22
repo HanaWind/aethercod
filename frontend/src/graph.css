@@ -136,8 +136,6 @@
   border: 1px solid var(--lg-hairline);
   border-radius: var(--lg-control-radius);
   background: var(--lg-inset);
-  box-shadow: var(--lg-rim-shadow);
-  backdrop-filter: var(--lg-backdrop);
 }
 .graph-layout-thumb {
   position: absolute;
@@ -145,7 +143,6 @@
   width: calc(50% - 3px);
   border-radius: calc(var(--lg-control-radius) - 4px);
   background: color-mix(in srgb, var(--lg-focus) 21%, var(--lg-card));
-  box-shadow: var(--lg-rim-shadow);
   transition: transform 210ms var(--ease-out, ease-out);
   pointer-events: none;
 }
@@ -215,7 +212,6 @@
 .graph-filter-wrap[data-active="true"] .command-trigger > svg { color: var(--lg-focus); }
 .app-shell .graph-toolbar .graph-filter-wrap[data-open="true"] .command-surface {
   background-color: color-mix(in srgb, var(--lg-overlay) 72%, var(--panel));
-  backdrop-filter: blur(var(--lg-blur));
 }
 
 .graph-filter-menu {
@@ -364,39 +360,34 @@
   .graph-toolbar[data-local="true"] .graph-stats-text > :nth-child(2) { display: none; }
 }
 
-/* Render the SVG edges and HTML nodes within the same viewport at every zoom. */
-.graph-canvas-wrap { position: relative; min-height: 0; flex: 1; overflow: clip; touch-action: none; isolation: isolate; transform: translateZ(0); cursor: grab; }
-.graph-canvas-wrap.is-panning { cursor: grabbing; user-select: none; }
+/* Keep graph rasterization and invalidation inside the visible viewport. */
+.graph-canvas-wrap { position: relative; min-height: 0; flex: 1; overflow: clip; touch-action: none; isolation: isolate; contain: layout paint; cursor: grab; }
+.graph-canvas-wrap.is-panning { cursor: grabbing; }
 .graph-canvas { overflow: hidden; touch-action: none; }
 .graph-empty { height: 100%; cursor: default; }
 .graph-node { cursor: grab; outline: none; }
 .graph-node:has(.graph-node-hit:active) { cursor: grabbing; }
 .graph-viewport { position: absolute; inset: 0; transform-origin: 0 0; }
-.graph-viewport > .graph-canvas, .graph-node-layer {
+.graph-viewport > .graph-canvas, .graph-canvas canvas, .graph-node-layer {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
 }
-.graph-node-layer { transform-origin: 0 0; touch-action: none; }
+/* A single hit region across the graph avoids rebuilding thousands of
+   disjoint regions on every pan/zoom. Blank space still bubbles to the wrapper. */
+/* The wrapper captures the pointer. Don't propagate its cursor change to
+   thousands of hit targets on each pan start and release. */
+.graph-node-layer { transform-origin: 0 0; touch-action: none; pointer-events: auto; cursor: grab; }
 /* Reuse one composited surface during a gesture, then rasterize at the final zoom. */
 .graph-canvas-wrap.is-panning .graph-node-layer,
 .graph-node-layer.is-zooming { will-change: transform; }
 
-.graph-edge path {
-  fill: none;
-  stroke: color-mix(in srgb, var(--lg-secondary) 37%, transparent);
-  stroke-width: 1.35;
-  stroke-linecap: round;
-  transition: opacity 170ms ease, stroke-width 170ms ease;
-}
-.graph-edge.is-highlighted path { stroke: var(--graph-edge-gradient); stroke-width: 2; filter: drop-shadow(0 0 3px var(--graph-edge-glow)); }
-.graph-edge.is-dimmed path { opacity: .13; }
-.graph-edge-label { transition: opacity 170ms ease; }
-.graph-edge-label.is-hidden { opacity: 0; }
-.graph-edge-label rect { fill: var(--graph-label-fill); stroke: var(--line-strong); stroke-width: .8; }
-.graph-edge-label text { fill: var(--text); font-size: 11px; font-weight: 500; text-anchor: middle; }
+.graph-canvas :is(canvas:first-child, .graph-overview, .graph-captions) { transition: opacity 150ms ease; }
+.graph-canvas canvas.is-dimmed { opacity: .13; }
+.graph-overview.is-muted { opacity: .36; }
+.graph-captions.is-muted { opacity: 0; }
 
 .graph-page {
   container: graph / inline-size;
@@ -446,8 +437,8 @@
   box-shadow: 0 0 7px color-mix(in srgb, var(--node-color) 64%, transparent);
 }
 .graph-node-position { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
-.graph-node-position.is-dimmed:not([data-search-match]) .graph-node-hit { opacity: .32; }
-.graph-node-position.is-dimmed:not([data-search-match]) .graph-node-surface {
+.graph-node-layer.has-spotlight .graph-node-position:not(.is-spotlight, .is-neighbor, [data-search-match]) .graph-node-hit { opacity: .32; }
+.graph-node-layer.has-spotlight .graph-node-position:not(.is-spotlight, .is-neighbor, [data-search-match]) .graph-node-surface {
   background-color: var(--graph-node-muted);
   border-color: var(--lg-hairline);
   box-shadow: none;
@@ -474,8 +465,24 @@
   transition: opacity 170ms ease, background-position 380ms cubic-bezier(.22, 1, .36, 1);
   content: "";
 }
-.app-shell:not(.motion-disabled) .graph-node-position:is(.is-spotlight, [data-centered="true"]) .graph-node-surface::after {
+.app-shell[data-feedback="true"] .graph-node-position:is(.is-spotlight, [data-centered="true"]) .graph-node-surface::after {
   opacity: .42;
   background-position: 0 0;
 }
-.motion-disabled :is(.graph-node-hit, .graph-node-surface, .graph-edge path) { transition: none; }
+/* Don't allocate an animation layer per card when spotlighting a large graph. */
+.graph-node-layer[data-dense="true"] :is(.graph-node-hit, .graph-node-surface),
+.app-shell[data-feedback="false"] :is(.graph-node-hit, .graph-node-surface, .graph-canvas canvas) { transition: none; }
+.app-shell[data-feedback="true"] .graph-node-layer[data-dense="true"] .graph-node-glass {
+  transition: transform 160ms var(--ease-out);
+}
+.app-shell[data-feedback="true"] .graph-node-layer[data-dense="true"] .graph-node-glass:hover {
+  transform: scale(1.05);
+}
+/* Keep pointer targets stable. Rendering transient labels in this DOM tree
+   causes WebView2 to repeatedly lay out the surrounding thousands of cards. */
+.graph-node-layer.is-overview .graph-node-position:not([data-centered="true"], [data-search-match], :focus-within) {
+  z-index: auto;
+  .graph-node-glass { isolation: auto; touch-action: auto; }
+  .graph-node-surface, .graph-node-star, .graph-node-copy { display: none; }
+  .graph-node-hit { opacity: 1; }
+}

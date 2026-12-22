@@ -3,6 +3,7 @@ import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { glassSlide, menuReveal } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 
 type Option = { value: string; label: string };
 type Selection =
@@ -19,6 +20,7 @@ export default function Dropdown(
   },
 ) {
   const { options, label, placeholder = "未设置", disabled, revealMotion } = props;
+  const { active } = useMotionPreferences();
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{
@@ -121,9 +123,9 @@ export default function Dropdown(
                 aria-label={label}
                 className="glass-menu dropdown-menu"
                 style={{ ...position!, transformOrigin: position?.bottom ? "bottom center" : "top center" }}
-                {...(revealMotion === undefined
+                {...(active.menus && (revealMotion === undefined
                   ? { ...glassSlide(position?.bottom ? 5 : -5), transition: { duration: .16 } }
-                  : menuReveal(revealMotion, position?.bottom !== undefined))}
+                  : menuReveal(revealMotion, position?.bottom !== undefined)))}
                 onKeyDown={(event) => {
                   if (event.key === "Escape" || event.key === "Tab") {
                     event.stopPropagation();

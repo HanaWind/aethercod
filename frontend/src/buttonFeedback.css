@@ -1,27 +1,31 @@
 /* Use the scale longhand so rotation, Framer transforms and layout stay independent. */
+.app-shell :is(button, .timeline-mode-option, .recent-copy, .sidebar-action-label) {
+  text-rendering: geometricPrecision;
+}
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell:not(.motion-disabled) {
+  .app-shell[data-feedback="true"] {
     --feedback-color: var(--lg-focus);
     --feedback-hover: 1.032;
     --feedback-press: .945;
     --feedback-spring: 310ms linear(0, .19 6%, .77 20%, 1.06 33%, 1.14 42%, 1.02 63%, .98 77%, 1);
     --feedback-down: 65ms cubic-bezier(.18, .8, .28, 1);
 
-    :is(.favorite-toggle, .favorite-card-remove) { --feedback-color: #e6ad27; }
+    .favorite-card-remove { --feedback-color: #e6ad27; }
+    .entry-toolbar-action { --feedback-color: var(--action-color); }
     .relation-pill { --feedback-color: var(--relation-color, var(--lg-focus)); }
     button.timeline-entry-chip { --feedback-color: var(--timeline-color, var(--lg-focus)); }
     :is(.destructive-action, .danger-button, .danger-menu-item, .close-library-pill) {
       --feedback-color: var(--danger);
     }
-    :is(.icon-button, .favorite-toggle, .graph-icon-button, .graph-hop-control button,
+    :is(.icon-button:not(.window-control), .entry-toolbar-action, .graph-icon-button, .graph-hop-control button,
       .type-icon-options button, .add-type-entry, .type-more-button, .entry-more-button, .recent-remove) {
       --feedback-hover: 1.075;
       --feedback-press: .895;
     }
 
-    /* Only standalone actions and segments move as a whole. */
+    /* Standalone actions keep the same font metrics throughout the transform. */
     :is(.primary-button, .secondary-button, .small-submit, .topbar-save, .readonly-toggle,
-      .close-library-pill, .icon-button, .favorite-toggle, .subtle-action, .add-type-entry,
+      .close-library-pill, .icon-button, .entry-toolbar-action, .add-type-entry,
       .type-more-button, .entry-more-button, .recent-remove, .entry-add-date-trigger,
       button.timeline-entry-chip, .relation-pill,
       .type-icon-options button, .settings-tabs button, .language-options button,
@@ -40,12 +44,18 @@
       }
       &:active {
         scale: var(--feedback-press);
+        box-shadow: inset 0 0 9px color-mix(in srgb, var(--feedback-color) 24%, transparent);
         transition: scale var(--feedback-down), box-shadow var(--duration-fast) ease;
       }
     }
 
-    /* Move the label with its glyph without scaling the selection bar or hit area. */
-    :is(.workspace-nav button, .type-heading > button:first-child, .entry-nav, .entry-search .command-trigger) {
+    /* Keep these eight icons on the same pixel grid at the end of the spring,
+       even at fractional Windows DPI. Don't promote every entry in the tree. */
+    @media (hover: hover) {
+      .sidebar-top .sidebar-nav-icon { will-change: transform; }
+    }
+    /* Animate just the row contents, leaving counts and selection tracks in place. */
+    :is(.workspace-nav button, .subtle-action, .type-heading > button:first-child, .entry-nav, .entry-search .command-trigger) {
       @media (hover: hover) {
         &:enabled:hover { --row-scale: 1.055; }
         &:enabled:hover .sidebar-nav-icon {
@@ -62,11 +72,12 @@
           box-shadow var(--duration-fast) ease, filter var(--duration-fast) ease;
       }
       > :is(.sidebar-action-label, .entry-name) { transform-origin: left center; }
+      > .sidebar-nav-icon { transform-origin: center; }
     }
 
-    /* Scale the actual glass with its contents, keeping the remove button independent. */
+    /* Give each surface and its text one shared scale. Never scale nested labels twice. */
     :is(.startup-action, .recent-library) {
-      transition: scale var(--feedback-spring), box-shadow var(--duration-fast) ease;
+      transition: box-shadow var(--duration-fast) ease, scale var(--feedback-spring);
       @media (hover: hover) {
         &:has(:is(.startup-action > button, .recent-open):hover) {
           scale: var(--feedback-hover);
@@ -103,7 +114,7 @@
       }
     }
 
-    /* A small text emphasis avoids resizing long scrollable option rows. */
+    /* Keep the text within the padding of scrollable option rows. */
     :is(.dropdown-menu button, .field-definition-row > button:first-child, .history-entry):enabled {
       @media (hover: hover) {
         &:hover {
@@ -111,15 +122,12 @@
           --option-glow: 0 0 7px color-mix(in srgb, var(--feedback-color) 35%, transparent);
         }
       }
-      &:active {
-        --option-scale: .965;
-        --option-motion: var(--feedback-down);
-      }
+      &:active { --option-scale: .97; }
       > :is(span:first-child, strong) {
         scale: var(--option-scale, none);
         transform-origin: left center;
         text-shadow: var(--option-glow, none);
-        transition: scale var(--option-motion, var(--feedback-spring)), text-shadow var(--duration-fast) ease;
+        transition: scale var(--feedback-spring), text-shadow var(--duration-fast) ease;
       }
     }
   }

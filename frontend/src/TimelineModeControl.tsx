@@ -1,5 +1,4 @@
 import { Columns2, List, Plus, ScatterChart, X } from "lucide-react";
-import { Glass } from "glisse";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { translate, type Language } from "./i18n";
 import { parseTimelineYear, readTimelineEras, timelineModes, writeTimelineEras, type TimelineMode } from "./timelinePreferences";
@@ -33,7 +32,6 @@ export function TimelineModeControl({ mode, onChange, language, label }: {
 
   return (
     <div ref={control} className="timeline-mode-control" role="radiogroup" aria-label={label} lang={language}>
-      <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
       <span className="timeline-mode-thumb" aria-hidden="true" />
       {timelineModes.map(({ value, label: title }) => {
         const Icon = icons[value];
