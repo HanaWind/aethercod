@@ -6,6 +6,15 @@ export const glassFade = {
   exit: { "--lg-strength": 0, transition: { duration: .12 } },
 };
 
+// Reveal the library from its anchor downwards. Keep the panel's size fixed
+// so position, keyboard focus and scroll bounds do not move under the pointer.
+export const libraryReveal = {
+  initial: { clipPath: "inset(-24px -40px 100% -40px)", opacity: 0 },
+  animate: { clipPath: "inset(-24px -40px -48px -40px)", opacity: 1 },
+  transition: { duration: .34, ease: [.28, .58, .42, 1], opacity: { duration: .09 } },
+  exit: { opacity: 0, transition: { duration: .1 } },
+} as const;
+
 export function menuReveal(enabled: boolean, above = false) {
   const closed = { opacity: 0, y: above ? 5 : -5, scale: .97 };
   return {

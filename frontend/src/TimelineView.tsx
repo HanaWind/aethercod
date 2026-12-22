@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import type { EntitySummary, EntityType, TimelineEntry } from "./api";
 import ElasticScroll from "./ElasticScroll";
 import { glassFade, glassSlide, menuReveal, viewFadeTransition } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 import ViewFade, { sectionFade } from "./ViewFade";
 import { useModal } from "./useModal";
 import { displayTypeName, translate, type Language } from "./i18n";
@@ -49,6 +50,7 @@ export default function TimelineView({
   onSelect: (entityId: string) => void;
   onRelatedGraph: (entityId: string) => void;
 }) {
+  const { active } = useMotionPreferences();
   const [typeId, setTypeId] = useState("");
   const page = useRef<HTMLDivElement>(null);
   const startInput = useRef<HTMLInputElement>(null);
@@ -161,12 +163,11 @@ export default function TimelineView({
         <div className="timeline-heading">
           <SidebarToggle language={language} open={sidebarOpen} onToggle={onToggleSidebar} />
           <h1>{t("时间线")}</h1>
-          {era.trim() && <span className="timeline-era-chip liquid-glass" title={era}>{era}</span>}
+          {era.trim() && <span className="timeline-era-chip" title={era}>{era}</span>}
         </div>
         <div className="timeline-header-actions">
           <div className="timeline-year-filters" role="group" aria-label={t("年份筛选")}
             data-invalid={Boolean(yearFilterError)} data-active={hasYearFilter}>
-            <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
             <input
               ref={startInput}
               value={start}
@@ -191,11 +192,11 @@ export default function TimelineView({
               <X size={14} aria-hidden="true" />
             </button>
           </div>
-          <div className="view-filter timeline-type-filter liquid-glass" data-active={!!typeId}>
+          <div className="view-filter timeline-type-filter" data-active={!!typeId}>
             <Filter size={14} aria-hidden="true" />
             <Dropdown
               label={language === "en" ? "Filter timeline by type" : "筛选时间线类型"}
-              revealMotion={motionEnabled}
+              revealMotion={active.menus}
               value={typeId}
               onChange={setTypeId}
               options={[{ value: "", label: t("全部类型") }, ...types.map((type) => ({
@@ -252,7 +253,7 @@ export default function TimelineView({
                   </button>
                 ) : (
                   <TimelineEventCard event={event} mode={mode} era={era} language={language}
-                    color={color} motionEnabled={motionEnabled}
+                    color={color} motionEnabled={active.feedback}
                     onDetails={setSelectedEvent} onEntry={onSelect}
                     onContextMenu={openContextMenu} />
                 );
@@ -316,7 +317,7 @@ export default function TimelineView({
               className="context-menu glass-menu"
               role="menu"
               style={{ left: contextMenu.x, top: contextMenu.y }}
-              {...menuReveal(motionEnabled)}
+              {...menuReveal(active.menus)}
               onPointerDown={(event) => event.stopPropagation()}
               onContextMenu={(event) => event.preventDefault()}
             >
@@ -347,10 +348,10 @@ export default function TimelineView({
         <AnimatePresence>
           {selectedEvent && (
             <motion.div className="modal-scrim timeline-event-scrim"
-              {...glassFade} transition={animation} onMouseDown={() => setSelectedEvent(null)}>
+              {...(active.menus && glassFade)} onMouseDown={() => setSelectedEvent(null)}>
               <motion.section {...eventModal} className="timeline-event-dialog"
                 aria-labelledby="timeline-event-title"
-                {...glassSlide(6)} transition={animation}
+                {...(active.menus && glassSlide(6))}
                 onMouseDown={(event) => event.stopPropagation()}>
                 <Glass className="timeline-event-glass optical-overlay" aria-hidden="true" />
                 <div className="timeline-event-content">

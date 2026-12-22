@@ -2,6 +2,10 @@ import type { GraphData, GraphNode } from "./api";
 
 export const NODE_HALF_HEIGHT = 26;
 export const HOVER_SCALE = 1.05;
+export const GPU_EDGE_THRESHOLD = 256;
+export const OVERVIEW_NODE_THRESHOLD = 350;
+export const LARGE_NEIGHBORHOOD = 48;
+export const isDenseGraph = (nodes: number, edges: number) => nodes >= 100 || edges >= GPU_EDGE_THRESHOLD;
 export const nodeRadius = (name: string) => Math.max(70, Math.min(101, name.length * 4 + 42));
 export const degreeScale = (degree: number) => 1 + Math.min(0.12, degree * 0.018);
 
@@ -75,54 +79,110 @@ function connectedComponents(nodes: GraphNode[], neighbors: ReturnType<typeof ne
   return components.sort((a, b) => b.length - a.length || byType(a[0], b[0]));
 }
 
-function occupiedSpace(degrees: Degrees) {
-  const cells = new Map<string, (Point & { halfWidth: number })[]>();
+function occupiedSpace(degrees: Degrees, tolerance = 0) {
+  type Cell = Array<Point & { halfWidth: number }>;
+  const rows = new Map<number, Map<number, Cell>>();
   const radius = (node: GraphNode) => nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0) * HOVER_SCALE;
-  const key = (x: number, y: number) => `${x},${y}`;
   return {
-    isFree(node: PositionedNode) {
+    radius,
+    blockingCard(node: PositionedNode, halfWidth = radius(node)) {
       const col = Math.floor(node.x / cellWidth);
       const row = Math.floor(node.y / cellHeight);
-      const halfWidth = radius(node);
-      for (let x = col - 1; x <= col + 1; x++) {
-        for (let y = row - 1; y <= row + 1; y++) {
-          if (cells.get(key(x, y))?.some((other) =>
-            Math.abs(node.x - other.x) < halfWidth + other.halfWidth + NODE_GAP &&
-            Math.abs(node.y - other.y) < cellHeight,
-          )) return false;
+      for (let y = row - 1; y <= row + 1; y++) {
+        const cells = rows.get(y);
+        if (!cells) continue;
+        for (let x = col - 1; x <= col + 1; x++) {
+          const cell = cells.get(x);
+          if (!cell) continue;
+          for (const other of cell) {
+            if (Math.abs(node.x - other.x) < halfWidth + other.halfWidth + NODE_GAP - tolerance &&
+                Math.abs(node.y - other.y) < cellHeight - tolerance) return other;
+          }
         }
       }
-      return true;
+      return undefined;
     },
     add(node: PositionedNode) {
-      const cell = key(Math.floor(node.x / cellWidth), Math.floor(node.y / cellHeight));
-      const bucket = cells.get(cell) ?? [];
-      bucket.push({ x: node.x, y: node.y, halfWidth: radius(node) });
-      cells.set(cell, bucket);
+      const col = Math.floor(node.x / cellWidth);
+      const row = Math.floor(node.y / cellHeight);
+      let cells = rows.get(row);
+      if (!cells) rows.set(row, cells = new Map());
+      let cell = cells.get(col);
+      if (!cell) cells.set(col, cell = []);
+      cell.push({ x: node.x, y: node.y, halfWidth: radius(node) });
     },
   };
 }
 
 export function separateGraphNodes(nodes: GraphNode[], width: number, height: number, degrees: Degrees) {
-  const occupied = occupiedSpace(degrees);
+  // Round-tripping through normalized coordinates can shorten an exact gap
+  // by a fraction of a pixel. Don't move an entire row on restore or drag.
+  const occupied = occupiedSpace(degrees, width === 1 && height === 1 ? 0 : 1e-7);
   return nodes.map((node) => {
     const preferred = { ...node, x: node.x * width, y: node.y * height };
-    let point = preferred;
-    const tryOffset = (x: number, y: number) => {
-      point = { ...preferred, x: preferred.x + x, y: preferred.y + y };
-      return occupied.isFree(point);
-    };
-    // Try small offsets first. The outer search gives dense layouts unbounded space to settle.
-    for (let ring = 1; !occupied.isFree(point); ring++) {
-      let found = false;
-      for (let offset = -ring; offset <= ring && !found; offset++) {
-        found = tryOffset(offset * 32, -ring * 24) || tryOffset(offset * 32, ring * 24) ||
-          tryOffset(-ring * 32, offset * 24) || tryOffset(ring * 32, offset * 24);
+    const point = { ...preferred };
+    const halfWidth = occupied.radius(node);
+    if (occupied.blockingCard(point, halfWidth)) {
+      // Visit the same square rings in the original top/bottom/left/right
+      // order. A card blocking one candidate also blocks a run along that
+      // side, so skip to its far edge before testing another point.
+      const next = [0, 0, 0, 0];
+      search: for (let ring = 1; ; ring++) {
+        next.fill(-ring);
+        for (let offset = -ring; offset <= ring; offset++) {
+          for (let side = 0; side < 4; side++) {
+            if (offset < next[side]) continue;
+            const horizontal = side < 2;
+            const fixed = side % 2 ? ring : -ring;
+            point.x = preferred.x + (horizontal ? offset : fixed) * 32;
+            point.y = preferred.y + (horizontal ? fixed : offset) * 24;
+            const hit = occupied.blockingCard(point, halfWidth);
+            if (!hit) break search;
+            next[side] = Math.floor(horizontal
+              ? (hit.x + halfWidth + hit.halfWidth + NODE_GAP - preferred.x) / 32
+              : (hit.y + cellHeight - preferred.y) / 24);
+          }
+        }
       }
     }
     occupied.add(point);
     return { ...node, x: point.x / width, y: point.y / height };
   });
+}
+
+export function restoreClusterPositions(clustered: GraphNode[], nodes: GraphNode[],
+  width: number, height: number, degrees: Degrees) {
+  const saved = nodes.filter(node => node.position_saved);
+  if (!saved.length || !clustered.length) return clustered;
+
+  // The virtual canvas grows with the node count and can be much larger
+  // than the graph. Allow a margin around the actual automatic placement.
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const { x, y } of clustered) {
+    left = Math.min(left, x * width);
+    right = Math.max(right, x * width);
+    top = Math.min(top, y * height);
+    bottom = Math.max(bottom, y * height);
+  }
+  const nearby = saved.filter(({ x, y }) =>
+    x * width >= left - cellWidth && x * width <= right + cellWidth &&
+    y * height >= top - 2 * cellHeight && y * height <= bottom + 2 * cellHeight);
+  if (!nearby.length) return clustered;
+
+  // Legacy records could come from a different layout. If most are out of
+  // bounds, only restore small adjustments near each card's own anchor.
+  const restored = new Map(nearby.map(node => [node.id, node]));
+  if (nearby.length * 2 < saved.length) {
+    for (const { id, x, y } of clustered) {
+      const point = restored.get(id);
+      if (point && (Math.abs(point.x - x) * width > 2 * cellWidth ||
+                    Math.abs(point.y - y) * height > 3 * cellHeight)) restored.delete(id);
+    }
+  }
+  if (!restored.size) return clustered;
+  const ordered = [...restored.values(), ...clustered.filter(node => !restored.has(node.id))];
+  const placed = new Map(separateGraphNodes(ordered, width, height, degrees).map(node => [node.id, node]));
+  return clustered.map(node => placed.get(node.id)!);
 }
 
 function bounds(nodes: PositionedNode[], degrees: Degrees) {
@@ -179,15 +239,33 @@ function radialLayout(center: GraphNode, rings: GraphNode[][], neighbors: Return
       ring.reduce((sum, node, index) => sum + Math.sin((angles.get(parents.get(node.id) ?? center.id) ?? 0) - index * step), 0),
       ring.reduce((sum, node, index) => sum + Math.cos((angles.get(parents.get(node.id) ?? center.id) ?? 0) - index * step), 0),
     );
+    const directions = ring.map((node, index) => {
+      const angle = alignment + index * step;
+      return {
+        angle, x: Math.cos(angle), y: Math.sin(angle) * .62,
+        halfWidth: nodeRadius(node.name) * degreeScale(degrees.get(node.id) ?? 0) * HOVER_SCALE,
+      };
+    });
     radius = Math.max(firstRingRadius, radius + 68, ring.length * 20);
+    // A hub can have thousands of neighbors on the same ring. Skip radii
+    // where adjacent cards necessarily overlap, keeping the same 12px steps.
+    let minimum = radius;
+    for (let i = 0; i < directions.length && directions.length > 1; i++) {
+      const a = directions[i], b = directions[(i + 1) % directions.length];
+      minimum = Math.max(minimum, Math.min(
+        (a.halfWidth + b.halfWidth + NODE_GAP) / Math.abs(a.x - b.x),
+        cellHeight / Math.abs(a.y - b.y),
+      ));
+    }
+    radius += Math.floor((minimum - radius) / 12) * 12;
     for (;; radius += 12) {
       const trial = occupiedSpace(degrees);
       const placed = ring.map((node, index) => {
-        const angle = alignment + index * step;
-        return { ...node, angle, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius * .62 };
+        const { angle, x, y } = directions[index];
+        return { ...node, angle, x: x * radius, y: y * radius };
       });
       if (!placed.every((node) => {
-        if (!occupied.isFree(node) || !trial.isFree(node)) return false;
+        if (occupied.blockingCard(node) || trial.blockingCard(node)) return false;
         trial.add(node);
         return true;
       })) continue;

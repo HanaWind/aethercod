@@ -76,6 +76,7 @@ export default defineConfig({
           if (/\/node_modules\/(react(?:-dom)?|scheduler)\//.test(id)) return "vendor-react";
           if (/\/node_modules\/(framer-motion|motion-dom|motion-utils)\//.test(id)) return "vendor-motion";
           if (id.includes("/node_modules/lucide-react/")) return "vendor-icons";
+          if (id.includes("/node_modules/katex/")) return "vendor-katex";
           if (id.includes("/node_modules/")) return "vendor-markdown";
         },
       },

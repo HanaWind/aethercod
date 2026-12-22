@@ -1,5 +1,19 @@
+# Local IDE, OS and environment files
 .idea/*
 !.idea/.gitignore
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+!.env.*.sample
+!.env.*.template
+
+# Python environments, caches and coverage
 .venv/
 __pycache__/
 .pytest_cache/
@@ -7,23 +21,62 @@ __pycache__/
 .ruff_cache/
 *.py[cod]
 *.egg-info/
+.coverage
+.coverage.*
+/coverage.xml
+/htmlcov/
+
+# Vite, TypeScript and npm
+node_modules/
+/frontend/dist/
+/frontend/.vite/
+/frontend/vite.config.ts.timestamp-*.mjs
+*.tsbuildinfo
+npm-debug.log*
+
+# Desktop build and release artifacts
 /dist/
 /release/
 /build/
-/release/*.exe
-/release/*.zip
-/release/*.msi
-/release/*.msix
+/src/aethercod/frontend_dist/
+*.exe.WebView2/
+
+# Local libraries, legacy SQLite databases and their sidecar files
 *.aethercod
-!samples/*.aethercod
+*.aethercod-wal
+*.aethercod-shm
+*.aethercod-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Local exports and temporary files from atomic writes
+*.aetherlink
+aethercod-export.json
+.*.aetherlink.*.tmp
+.*.json.*.tmp
+
+# Browser tests and reports
+.playwright-cli/
+/output/playwright/
+playwright-report/
+test-results/
+/frontend/coverage/
+
+# Project-local documentation, samples and tooling
 migrate.md
 references/
-frontend/node_modules/
 HANDOFF.md
-frontend/dist/
-src/aethercod/frontend_dist/
+AETHERCOD_HANDOFF.md
 /samples/
 /scripts/
 /packaging/
-.playwright-cli/
-AETHERCOD_HANDOFF.md

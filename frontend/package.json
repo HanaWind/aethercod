@@ -8,17 +8,20 @@
     "build": "tsc -b && vite build"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^5.3.1",
     "framer-motion": "^12.43.0",
     "glisse": "^1.0.1",
+    "katex": "^0.16.47",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.17",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^22.10.2",
     "@types/react": "^19.2.5",
     "@types/react-dom": "^19.2.3",

@@ -19,7 +19,7 @@
 .timeline-era-chip {
   max-width: 13ch;
   padding: 3px 9px;
-  border: 1px solid;
+  border: 1px solid var(--lg-hairline);
   border-radius: 999px;
   color: var(--body);
   overflow: hidden;
@@ -33,18 +33,20 @@
   isolation: isolate;
   display: inline-flex;
   width: max-content;
+  min-height: var(--timeline-control-height, 34px);
   flex: none;
-  padding: 4px;
+  padding: 3px;
+  border: 1px solid var(--lg-hairline);
   border-radius: var(--lg-control-radius);
+  background: var(--lg-frame);
 }
 .timeline-mode-thumb {
   position: absolute;
-  inset: 4px auto 4px 0;
+  inset: 3px auto 3px 0;
   width: var(--timeline-thumb-width, 0);
   transform: translateX(var(--timeline-thumb-x, 0px));
   border-radius: calc(var(--lg-control-radius) - 4px);
   background: color-mix(in srgb, var(--lg-focus) 21%, var(--lg-panel-fill));
-  box-shadow: var(--lg-rim-shadow), 0 1px 4px var(--lg-shadow);
   transition: transform 210ms var(--ease-out), width 210ms var(--ease-out);
   pointer-events: none;
 }
@@ -77,7 +79,7 @@
   padding-inline: 5px 4px;
   border: 1px solid var(--lg-hairline);
   border-radius: var(--lg-control-radius);
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  transition: border-color 180ms ease;
 }
 .app-shell .timeline-view-header :is(.timeline-year-filters, .timeline-type-filter):is(:hover, [data-active="true"]) {
   border-color: color-mix(in srgb, var(--lg-focus) 48%, var(--lg-hairline));
@@ -85,11 +87,9 @@
 .app-shell .timeline-view-header :is(.timeline-year-filters, .timeline-type-filter):focus-within,
 .app-shell .timeline-view-header .timeline-type-filter:has([aria-expanded="true"]) {
   border-color: var(--lg-focus);
-  box-shadow: var(--lg-rim-shadow);
 }
 .app-shell .timeline-view-header .timeline-year-filters[data-invalid="true"] {
   border-color: #d24d58;
-  box-shadow: var(--lg-rim-shadow);
 }
 .timeline-year-separator {
   color: var(--body);
@@ -118,7 +118,7 @@
   flex: none;
   color: var(--body);
 }
-.app-shell:not(.motion-disabled) button.timeline-year-clear {
+.app-shell[data-feedback="true"] button.timeline-year-clear {
   transition: opacity 180ms ease, visibility 180ms, scale 160ms ease, background-color 160ms ease;
 }
 .timeline-year-clear:disabled { opacity: 0; visibility: hidden; }
@@ -134,7 +134,8 @@
   height: var(--timeline-control-height);
   width: clamp(130px, 16cqw, 168px);
   padding: 0;
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  border-color: var(--lg-hairline);
+  transition: border-color 180ms ease;
 }
 .timeline-type-filter > svg { position: absolute; left: 10px; pointer-events: none; }
 .timeline-type-filter[data-active="true"] > svg { color: var(--lg-focus); }
@@ -157,7 +158,7 @@
   flex-direction: column;
 }
 .timeline-card-details { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; border-radius: inherit; cursor: pointer; }
-.app-shell:not(.motion-disabled) .timeline-event-card button.timeline-card-details:is(:hover, :active) { scale: none; }
+.app-shell[data-feedback="true"] .timeline-event-card button.timeline-card-details:is(:hover, :active) { scale: none; }
 .timeline-card-details:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .timeline-card-entries { position: relative; z-index: 3; width: fit-content; max-width: 100%; }
 .timeline-entry-chip {
@@ -296,7 +297,7 @@
   opacity: 1;
   transform: none;
 }
-.app-shell:not(.motion-disabled) .timeline-list-entity:hover { transform: scale(1.04); }
+.app-shell[data-feedback="true"] .timeline-list-entity:hover { transform: scale(1.04); }
 .timeline-motion-row:is(:hover, :has(.timeline-card-list:focus-visible)) { z-index: 1; }
 .app-shell .timeline-motion-row:is(:hover, :has(.timeline-card-list:focus-visible)) .timeline-card-list {
   border-color: color-mix(in srgb, var(--timeline-color) 76%, var(--lg-hairline));
@@ -313,12 +314,12 @@
 .timeline-motion-row :is(.timeline-list-date, .timeline-card-node) {
   transition: color 230ms ease, box-shadow 230ms ease, transform 250ms var(--timeline-spotlight-ease);
 }
-.app-shell:not(.motion-disabled) .timeline-motion-row:is(:hover, :has(.timeline-card-list:focus-visible)) {
+.app-shell[data-feedback="true"] .timeline-motion-row:is(:hover, :has(.timeline-card-list:focus-visible)) {
   .timeline-card-list { scale: 1.006; }
   .timeline-card-list::before { opacity: 1; background-position: 0 0; }
   .timeline-card-node { transform: scale(1.12); }
 }
-.app-shell:not(.motion-disabled) .timeline-motion-row button.timeline-card-list:active { scale: .995; }
+.app-shell[data-feedback="true"] .timeline-motion-row button.timeline-card-list:active { scale: .995; }
 .timeline-card-list:focus-visible, .timeline-view-header button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--text) 80%, transparent);
   outline-offset: -2px;
@@ -443,11 +444,11 @@
   box-shadow: var(--lg-rim-shadow), var(--lg-card-shadow),
     0 0 22px color-mix(in srgb, var(--timeline-color) 22%, transparent);
 }
-.app-shell:not(.motion-disabled) .timeline-event-card:hover .timeline-card {
+.app-shell[data-feedback="true"] .timeline-event-card:hover .timeline-card {
   transform: perspective(900px) translateY(-2px) scale(1.008)
     rotateX(var(--timeline-tilt-x, 0deg)) rotateY(var(--timeline-tilt-y, 0deg));
 }
-.app-shell:not(.motion-disabled) .timeline-event-card:has(.timeline-card-details:active) .timeline-card {
+.app-shell[data-feedback="true"] .timeline-event-card:has(.timeline-card-details:active) .timeline-card {
   transform: scale(.992);
   transition-duration: 90ms;
 }
@@ -460,7 +461,7 @@
   pointer-events: none;
   transition: opacity 180ms ease;
 }
-.app-shell:not(.motion-disabled) .timeline-event-card:hover .timeline-card-glare { opacity: .55; }
+.app-shell[data-feedback="true"] .timeline-event-card:hover .timeline-card-glare { opacity: .55; }
 .timeline-event-card .timeline-entry-chip { transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
 .timeline-event-card .timeline-entry-chip:is(:hover, :focus-visible) {
   border-color: color-mix(in srgb, var(--timeline-color) 84%, var(--line-strong));

@@ -1,24 +1,27 @@
 import { motion, motionValue, useIsPresent, type Transition } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { useMotionPreferences } from "./MotionPreferences";
 
 export type GooAction = { label: string; icon: LucideIcon; run: () => void; disabled?: boolean; danger?: boolean };
 type Spring = { type: "spring"; stiffness: number; damping: number };
 export const spring = (stiffness: number, damping: number): Spring => ({ type: "spring", stiffness, damping });
-const opening = spring(230, 15);
+const defaultOpening = spring(230, 15);
 const closing = spring(520, 34);
 const release = spring(300, 12);
 const stagger = .045;
 
 // Keep the filtered blobs behind the icons so text and glyphs stay sharp.
-export default function GooActions({ actions, routes, motionEnabled, radial = false, choose }: {
+export default function GooActions({ actions, routes, motionEnabled, radial = false, opening = defaultOpening, choose }: {
   actions: GooAction[];
   routes: { x: number; y: number }[];
   motionEnabled: boolean;
   radial?: boolean;
+  opening?: Spring;
   choose: (action: GooAction) => void;
 }) {
   const filter = useId();
+  const { active } = useMotionPreferences();
   const present = useIsPresent();
   const [offsets] = useState(() => actions.map(() => ({ x: motionValue(0), y: motionValue(0) })));
   const dragged = useRef(false);
@@ -29,7 +32,10 @@ export default function GooActions({ actions, routes, motionEnabled, radial = fa
   const filterSize = radial ? {
     width: 64 + 2 * Math.max(...routes.map(route => Math.abs(route.x))),
     height: 64 + 2 * Math.max(...routes.map(route => Math.abs(route.y))),
-  } : undefined;
+  } : {
+    width: 64 + Math.max(0, ...routes.map(route => route.x)),
+    height: 64 + Math.max(0, ...routes.map(route => route.y)),
+  };
 
   return (
     <>
@@ -48,8 +54,6 @@ export default function GooActions({ actions, routes, motionEnabled, radial = fa
             <motion.span className="library-goo-blob" style={offsets[index]} />
           </motion.span>
         ))}
-        {motionEnabled && !radial && <motion.span className="library-goo-blob library-goo-origin" initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { delay: .18, duration: .16 } }} />}
       </div>
       {actions.map((action, index) => (
         <motion.div key={action.label} className="library-goo-action-position" initial={{ ...home, opacity: 0 }}
@@ -58,13 +62,13 @@ export default function GooActions({ actions, routes, motionEnabled, radial = fa
           <motion.button type="button" className="library-goo-action" disabled={action.disabled}
             role={radial ? "menuitem" : undefined} data-danger={action.danger || undefined}
             aria-label={action.label} title={action.label} style={offsets[index]}
-            drag={!radial && motionEnabled && present && !action.disabled} dragMomentum={false} dragElastic={.45}
+            drag={!radial && motionEnabled && present && !action.disabled ? "y" : false} dragMomentum={false} dragElastic={.45}
             dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
             dragTransition={{ bounceStiffness: release.stiffness, bounceDamping: release.damping }}
             onPointerDown={() => { dragged.current = false; }}
             onDragStart={() => { dragged.current = true; }}
-            whileHover={motionEnabled ? { scale: 1.14, transition: spring(500, 18) } : undefined}
-            whileTap={motionEnabled ? { scale: .92 } : undefined}
+            whileHover={active.feedback ? { scale: 1.14, transition: spring(500, 18) } : undefined}
+            whileTap={active.feedback ? { scale: .92 } : undefined}
             onClick={(event) => {
               if (dragged.current && event.detail) return;
               choose(action);

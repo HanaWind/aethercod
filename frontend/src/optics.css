@@ -1,4 +1,4 @@
-.app-shell :is(.toolbar, .timeline-view-header, .timeline-year-filters, .graph-toolbar, .create-dialog, .recent-library) {
+.app-shell :is(.toolbar, .timeline-view-header, .graph-toolbar, .create-dialog, .recent-library) {
   position: relative;
   isolation: isolate;
 }
@@ -95,6 +95,19 @@
 .app-shell[data-theme="dark"] .startup-welcome .optical-card > .lg-drawn::after {
   background: none;
 }
+/* Keep the outline above the drawn glass, including during hover and focus. */
+.app-shell[data-theme="dark"] .startup-welcome .optical-card[data-variant="clear"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgb(180 201 255 / 36%);
+  pointer-events: none;
+  transition: border-color var(--duration-fast) ease;
+}
+.app-shell[data-theme="dark"] .startup-welcome :is(.startup-action, .recent-library):is(:hover, :focus-within) > .optical-card[data-variant="clear"]::before {
+  border-color: rgb(196 214 255 / 62%);
+}
 .app-shell[data-theme="dark"] .recent-badge { box-shadow: none; }
 .app-shell.motion-disabled .startup-welcome .lg-glass {
   scale: none !important;
@@ -118,8 +131,15 @@
 }
 .app-shell[data-theme="dark"] .startup-mark.lg-glass { --lg-rim-shine: .55; }
 .startup-mark img { position: relative; }
-.startup-action { border-radius: 12px; }
+.startup-action { position: relative; border-radius: 12px; }
+.startup-action > .optical-card {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
 .startup-action > button {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -130,21 +150,21 @@
   padding-inline: 16px;
   border-radius: inherit;
   color: inherit;
-  font-size: 13px;
-  font-weight: 550;
+  font: 700 13.4px/1.5 var(--font-sans);
+  text-rendering: geometricPrecision;
 }
 .recent-library-glass { display: flex; flex: 1; min-width: 0; border-radius: inherit; }
-.startup-action[data-tint] { color: #0f172a; }
-.app-shell[data-theme="dark"] .startup-action[data-tint] { color: #fff; }
+.startup-action > [data-tint] + button { color: #0f172a; }
+.app-shell[data-theme="dark"] .startup-action > [data-tint] + button { color: #fff; }
 
 /* Keep the bright rim used by the welcome lens out of workspace glass. */
-.app-shell[data-theme="dark"]:not(:has(.startup-welcome)) {
+.app-shell[data-theme="dark"][data-workspace="true"] {
   --lg-hairline: rgb(213 225 255 / 8%);
   --lg-top: rgb(232 242 255 / 7%);
   --lg-bottom: rgb(159 179 229 / 8%);
   --lg-rim-shadow: inset 0 1px 0 var(--lg-top), inset 0 -1px 0 var(--lg-bottom);
 }
-.app-shell[data-theme="dark"]:not(:has(.startup-welcome)) .optical-toolbar {
+.app-shell[data-theme="dark"][data-workspace="true"] .optical-toolbar {
   --lg-rim-shine: .12;
   --lg-edge: rgb(214 226 255 / 6%);
 }
@@ -156,17 +176,20 @@
 }
 
 /* Keep backdrop sampling on the painted surface from its first frame. */
-.app-shell :is(.timeline-card-list, .timeline-event-card .timeline-card,
-  .timeline-era-chip, .timeline-type-filter),
-.app-shell .graph-toolbar :is(.graph-control, .dropdown-trigger, .command-surface) {
+.app-shell :is(.timeline-card-list, .timeline-event-card .timeline-card) {
   background: linear-gradient(145deg, var(--lg-top), transparent 70%), var(--lg-panel-fill);
   backdrop-filter: var(--lg-backdrop);
   box-shadow: var(--lg-rim-shadow), var(--lg-card-shadow);
 }
+
+/* The toolbar supplies the glass. Each control only paints its fill and border. */
+.app-shell .timeline-view-header :is(.timeline-era-chip, .timeline-year-filters, .timeline-type-filter),
+.app-shell .graph-toolbar :is(.graph-control, .dropdown-trigger, .command-surface) {
+  background: var(--lg-panel-fill);
+}
 .app-shell .graph-toolbar .graph-control:is([aria-pressed="true"], .is-active) {
   background-color: color-mix(in srgb, var(--accent) 23%, var(--lg-panel-fill));
 }
-.app-shell .timeline-type-filter .dropdown-trigger { background: transparent; }
 
 /* Same selection and keyboard cues in the workspace palette and filter menus. */
 .app-shell :is(.dropdown-menu button, .palette-result) {

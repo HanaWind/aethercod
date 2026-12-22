@@ -17,13 +17,11 @@
   border: 1px solid var(--lg-panel-edge);
   border-radius: var(--lg-control-radius);
   background: var(--lg-inset);
-  box-shadow: var(--lg-rim-shadow);
 }
 
 .settings-tabs {
   width: min(100%, 254px);
   margin-inline-start: auto;
-  backdrop-filter: var(--lg-backdrop);
 }
 
 .settings-tabs::before,
@@ -34,7 +32,6 @@
   width: calc(50% - 3px);
   border-radius: calc(var(--lg-control-radius) - 3px);
   background: color-mix(in srgb, var(--lg-focus) 17%, var(--lg-card));
-  box-shadow: var(--lg-rim-shadow), 0 1px 4px var(--lg-shadow);
   transition: transform 220ms var(--ease-out);
 }
 
@@ -187,7 +184,7 @@
 .github-button { text-decoration: none; }
 
 /* Keep the label's hit area and the right edge of its control stationary. */
-.settings-row:has(> :is(.save-mode-radio, [role="switch"]):enabled) {
+.settings-row:not(.motion-preference):has(> :is(.save-mode-radio, [role="switch"]):enabled) {
   position: relative;
   isolation: isolate;
   cursor: pointer;
@@ -343,14 +340,16 @@
 .fields-settings .settings-section { scroll-margin-block: 4px; }
 @keyframes settings-type-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell:not(.motion-disabled) .settings-page {
+  .app-shell[data-page-motion="true"] .settings-page {
     .fields-settings .settings-section, .fields-settings form:last-child h2 {
       animation: settings-type-in 170ms var(--ease-out);
     }
+  }
+  .app-shell[data-feedback="true"] .settings-page {
     .save-mode-radio:enabled::after { transition: scale var(--feedback-spring); }
 
     /* Animate contents, keeping menu anchors and interactive row bounds fixed. */
-    :is(.settings-row:has(> :is(.save-mode-radio, [role="switch"]):enabled),
+    :is(.settings-row:not(.motion-preference):has(> :is(.save-mode-radio, [role="switch"]):enabled),
       .taxonomy-choice:enabled, .path-label:enabled, .type-icon-trigger:enabled, .dropdown-trigger:enabled) {
       @media (hover: hover) {
         &:hover {
@@ -417,4 +416,22 @@
   .settings-tabs::before, .language-options::before, .settings-row > [role="switch"]::after { transition: none; }
 }
 .motion-disabled :is(.settings-tabs, .language-options)::before,
-.motion-disabled .settings-row > [role="switch"]::after { transition: none; }
+.motion-disabled .settings-row:not(.motion-preference) > [role="switch"]::after { transition: none; }
+
+/* The switch finishes its own travel even when it disables other transitions. */
+.motion-preference { cursor: pointer; }
+.motion-preferences .motion-preference:not(:first-child) {
+  min-height: 40px;
+  padding-block: 6px;
+  font-weight: 400;
+}
+.motion-preference:has(:disabled) { cursor: default; color: var(--lg-panel-secondary); }
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell .motion-preference > [role="switch"],
+  .app-shell .motion-preference > [role="switch"]::after {
+    transition-duration: 200ms !important;
+  }
+  .motion-preference > [role="switch"]:enabled:hover {
+    box-shadow: 0 0 0 3px var(--lg-selection-fill);
+  }
+}

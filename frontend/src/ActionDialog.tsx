@@ -6,6 +6,7 @@ import { CircleAlert } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { glassFade, glassSlide } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 
 type Request = {
   title: string;
@@ -20,6 +21,7 @@ const DialogContext = createContext<
 export const useActionDialog = () => useContext(DialogContext);
 
 export function ActionDialogProvider({ children, language }: { children: ReactNode; language: Language }) {
+  const { active } = useMotionPreferences();
   const [dialog, setDialog] = useState<
     (Request & { resolve: (value: string | null) => void }) | null
   >(null);
@@ -52,14 +54,14 @@ export function ActionDialogProvider({ children, language }: { children: ReactNo
             {dialog && (
               <motion.div
                 className="modal-scrim"
-                {...glassFade}
+                {...(active.menus && glassFade)}
                 onMouseDown={() => close(null)}
               >
                 <motion.form
                   {...modal}
                   aria-label={dialog.title}
                   className="create-dialog action-dialog"
-                  {...glassSlide(8)}
+                  {...(active.menus && glassSlide(8))}
                   onMouseDown={(event) => event.stopPropagation()}
                   onSubmit={(event) => {
                     event.preventDefault();

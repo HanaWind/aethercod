@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react";
 import "./weightWave.css";
 
-const LIGHT_WEIGHT = 300;
-const BOLD_WEIGHT = 820;
 const WAVE_SPREAD = 0.13;
 const SWEEP_DURATION = 4.6;
 const SUBSTEPS = 4;
@@ -31,7 +29,7 @@ export default function WeightWave({ text, motionEnabled }: { text: string; moti
     const peak = createSpring(-0.2, 150, 22);
     const letters = Array.from(element.querySelectorAll<HTMLSpanElement>(".weight-wave-letter"), (letter) => ({
       letter,
-      weight: createSpring(LIGHT_WEIGHT, 260, 22),
+      weight: createSpring(0, 260, 22),
     }));
     let pointerInside = false;
     let idleTime = 0;
@@ -61,15 +59,14 @@ export default function WeightWave({ text, motionEnabled }: { text: string; moti
         for (const { weight } of letters) advance(weight, dt);
       }
 
-      // Weight changes can affect glyph widths. Read geometry before writing styles.
+      // LINE Seed ships as static faces. Blend them inside fixed glyph cells
+      // so a change in the emphasis doesn't move the surrounding letters.
       const width = element.offsetWidth || 1;
       const centers = letters.map(({ letter }) => (letter.offsetLeft + letter.offsetWidth / 2) / width);
       letters.forEach(({ letter, weight }, index) => {
         const distance = (centers[index] - peak.value) / WAVE_SPREAD;
-        weight.target = LIGHT_WEIGHT + (BOLD_WEIGHT - LIGHT_WEIGHT) * Math.exp(-(distance ** 2));
-        letter.style.fontWeight = clamp(weight.value, 100, 900).toFixed(1);
-        const emphasis = clamp((weight.value - LIGHT_WEIGHT) / (BOLD_WEIGHT - LIGHT_WEIGHT), 0, 1);
-        letter.style.opacity = (0.42 + 0.58 * emphasis).toFixed(3);
+        weight.target = Math.exp(-(distance ** 2));
+        letter.style.setProperty("--emphasis", clamp(weight.value, 0, 1).toFixed(3));
       });
       animation = requestAnimationFrame(animate);
     };
@@ -77,8 +74,7 @@ export default function WeightWave({ text, motionEnabled }: { text: string; moti
     const stop = () => {
       cancelAnimationFrame(animation);
       for (const { letter } of letters) {
-        letter.style.removeProperty("font-weight");
-        letter.style.removeProperty("opacity");
+        letter.style.removeProperty("--emphasis");
       }
     };
     const syncMotion = () => {
@@ -110,9 +106,11 @@ export default function WeightWave({ text, motionEnabled }: { text: string; moti
   }, [text, motionEnabled]);
 
   return (
-    <h1 ref={heading} className="weight-wave" aria-label={text}>
+    <h1 ref={heading} className="weight-wave" aria-label={text} data-animated={motionEnabled}>
       {Array.from(text, (letter, index) => (
-        <span className="weight-wave-letter" key={index} aria-hidden="true">{letter}</span>
+        <span className="weight-wave-letter" key={index} data-letter={letter} aria-hidden="true">
+          <span>{letter}</span>
+        </span>
       ))}
     </h1>
   );

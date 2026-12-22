@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { modalOpen } from "./useModal";
 import { Search, X } from "lucide-react";
 import { menuReveal } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 
 // Adapted from DesignBookmark's Command button (MIT).
 // https://designbookmark.com/motion-src/react/command-button.tsx
@@ -34,6 +35,7 @@ export default function CommandButton({
   activeOption?: string;
   onNavigate?: (step: number) => void;
 }) {
+  const feedback = useMotionPreferences().active.feedback;
   const graph = variant === "graph";
   const rail = variant === "rail";
   const root = useRef<HTMLDivElement>(null);
@@ -49,7 +51,7 @@ export default function CommandButton({
   const [held, setHeld] = useState({ modifier: false, key: false });
   const pressTarget = useMotionValue(1);
   const scale = useSpring(pressTarget, pressSpring);
-  const press = (down: boolean) => pressTarget.set(down && motionEnabled ? 0.945 : 1);
+  const press = (down: boolean) => pressTarget.set(down && feedback ? 0.945 : 1);
   const close = () => {
     restoreFocus.current = true;
     onOpenChange(false);
@@ -119,7 +121,7 @@ export default function CommandButton({
       document.removeEventListener("keyup", onUp, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [graph, mac, open, onOpenChange, motionEnabled, pressTarget]);
+  }, [graph, mac, open, onOpenChange, feedback, pressTarget]);
 
   useEffect(() => {
     if (!open) return;
@@ -239,7 +241,7 @@ export default function CommandButton({
                 <><Search size={14} aria-hidden="true" /><span className="command-label">{placeholder}</span>{caps}</>
               ) : (
                 <>
-                  <span className="sidebar-nav-icon" aria-hidden="true"><Search size={15} /></span>
+                  <span className="sidebar-nav-icon" aria-hidden="true"><Search size={16} /></span>
                   {!rail && <span className="sidebar-action-label">{shortLabel}</span>}
                 </>
               )}
