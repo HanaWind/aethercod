@@ -14,16 +14,17 @@ from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
 import webbrowser
 
+from .. import atlas_exchange
 from ..db import connect, is_builtin_field
 from ..exchange import export_library, import_library, read_json, write_json
 from ..history import EntityHistory
 from ..models import Entity, utc_now
-from ..repositories import atomic, normalize
+from ..note_links import NoteTargets, note_links
+from ..repositories import atomic
 from ..services import ProjectService
 from .app_identity import set_webview_window_corners
 
 _T = TypeVar("_T")
-_WIKILINK = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
 _RETIRED_TEMPLATE_FIELDS = {
     "person": {"性别/代词", "定位/身份", "核心特征"},
     "polity": {"正式名称", "定位/身份", "核心特征", "文化与经济", "地理概述"},
@@ -286,6 +287,31 @@ class BridgeAPI:
     def _type_dict(self, entity_type: Any) -> dict[str, Any]:
         return {**asdict(entity_type), "hidden": entity_type.id in self._hidden_type_ids()}
 
+    @staticmethod
+    def _summary(entity: Entity) -> dict[str, Any]:
+        return {
+            "id": entity.id,
+            "type_id": entity.type_id,
+            "name": entity.name,
+            "summary": entity.summary,
+            "color": entity.color,
+            "is_favorite": bool(entity.is_favorite),
+        }
+
+    def _visible_summaries(self, hidden_types: set[str], type_id: str = "") -> list[dict[str, Any]]:
+        # Avoid loading notes, fields, dates, aliases and tags for every graph/rail item.
+        assert self._conn is not None
+        rows = self._conn.execute(
+            "SELECT id,type_id,name,summary,color,is_favorite FROM entities "
+            "WHERE deleted_at IS NULL "
+            + ("AND type_id=? " if type_id else "")
+            + "ORDER BY name COLLATE NOCASE",
+            (type_id,) if type_id else (),
+        )
+        return [
+            self._summary(Entity(**dict(row))) for row in rows if row["type_id"] not in hidden_types
+        ]
+
     def _fields_for_ui(self, type_id: str) -> list[Any]:
         service = self._require_service()
         retired = _RETIRED_TEMPLATE_FIELDS.get(type_id, set())
@@ -388,9 +414,9 @@ class BridgeAPI:
         except ValueError:
             save_interval = 1
         hidden_types = self._hidden_type_ids()
-        types = [self._type_dict(item) for item in self._service.taxonomy.list_types()]
-        entities = [
-            entity for entity in self._service.search.search() if entity.type_id not in hidden_types
+        types = [
+            {**asdict(item), "hidden": item.id in hidden_types}
+            for item in self._service.taxonomy.list_types()
         ]
         return {
             "project": {
@@ -401,17 +427,7 @@ class BridgeAPI:
                 "description": meta.get("description", ""),
             },
             "types": types,
-            "entities": [
-                {
-                    "id": entity.id,
-                    "type_id": entity.type_id,
-                    "name": entity.name,
-                    "summary": entity.summary,
-                    "color": entity.color,
-                    "is_favorite": entity.is_favorite,
-                }
-                for entity in entities
-            ],
+            "entities": self._visible_summaries(hidden_types),
             "writable": bool(self._service.writable and not self._read_only),
             "read_only": self._read_only,
             "save_mode": meta.get("save_mode", "realtime"),
@@ -541,21 +557,12 @@ class BridgeAPI:
     def list_entities(self, query: str = "", type_id: str = "") -> list[dict[str, Any]]:
         service = self._require_service()
         hidden_types = self._hidden_type_ids()
-        entities = [
-            entity
+        if not str(query or "").strip():
+            return self._visible_summaries(hidden_types, str(type_id or ""))
+        return [
+            self._summary(entity)
             for entity in service.search.search(str(query or ""), str(type_id or "") or None)
             if entity.type_id not in hidden_types
-        ]
-        return [
-            {
-                "id": entity.id,
-                "type_id": entity.type_id,
-                "name": entity.name,
-                "summary": entity.summary,
-                "color": entity.color,
-                "is_favorite": entity.is_favorite,
-            }
-            for entity in entities
         ]
 
     @_serialized
@@ -581,43 +588,24 @@ class BridgeAPI:
     @_serialized
     def resolve_entity(self, value: str) -> dict[str, Any] | None:
         service = self._require_service()
-        value = str(value).strip()
-        entity = service.search.resolve(value, include_deleted=False)
-        if entity is None:
-            normalized = normalize(value)
-            entity = next(
-                (
-                    candidate
-                    for candidate in service.search.search(value)
-                    if normalize(candidate.name) == normalized
-                    or any(normalize(alias) == normalized for alias in candidate.aliases)
-                ),
-                None,
-            )
+        assert self._conn is not None
+        target_id = NoteTargets(self._conn).resolve_id(str(value).strip())
+        entity = service.entities.get(target_id, include_deleted=False) if target_id else None
         if entity is None:
             return None
-        return {
-            "id": entity.id,
-            "type_id": entity.type_id,
-            "name": entity.name,
-            "summary": entity.summary,
-            "color": entity.color,
-            "is_favorite": entity.is_favorite,
-        }
+        return self._summary(entity)
 
     def _backlinks(self, entity_id: str) -> list[dict[str, str]]:
         assert self._conn is not None
+        targets = NoteTargets(self._conn)
         matches = []
         rows = self._conn.execute(
             "SELECT id,name,color,notes FROM entities "
             "WHERE deleted_at IS NULL AND notes LIKE '%[[%' AND id<>?",
             (entity_id,),
-        ).fetchall()
+        )
         for row in rows:
-            if any(
-                token.replace("-", "").lower() == entity_id
-                for token in _WIKILINK.findall(row["notes"])
-            ):
+            if any(targets.resolve_id(token) == entity_id for token in note_links(row["notes"])):
                 matches.append({"id": row["id"], "name": row["name"], "color": row["color"]})
         return matches
 
@@ -669,6 +657,67 @@ class BridgeAPI:
                     self._entity_change_description(existing, saved),
                 )
         return self.get_entity(saved.id) or self._entity_dict(saved)
+
+    @_serialized
+    def atlas_preview(self, content: str) -> dict:
+        self._require_service()
+        assert self._conn is not None
+        return atlas_exchange.preview(self, self._conn, content)
+
+    @_serialized
+    def atlas_apply(
+        self, content: str, expected: dict | None, take: list[str], focus: str = ""
+    ) -> dict:
+        self._ensure_writable()
+        assert self._conn is not None
+        return atlas_exchange.apply_request(self, self._conn, content, expected, take, focus)
+
+    @_serialized
+    def atlas_links(self, entity: str) -> list[dict]:
+        self._require_service()
+        assert self._conn is not None
+        return atlas_exchange.links(self._conn, entity)
+
+    @_serialized
+    def atlas_locate(self, project: str, entity: str, focus: str = "") -> dict:
+        self._ensure_writable()
+        assert self._conn is not None
+        return atlas_exchange.locate(self, self._conn, project, entity, focus)
+
+    @_serialized
+    def atlas_export(self, request_id: str) -> bool:
+        self._require_service()
+        if self._window is None:
+            return False
+        assert self._conn is not None
+        # Only export a reply this library produced. The packet has no say in the output path.
+        reply = next(
+            (
+                packet
+                for (data,) in self._conn.execute("SELECT reply FROM atlas_receipts ORDER BY seq DESC")
+                if (packet := json.loads(data))["request_id"] == request_id
+            ),
+            None,
+        )
+        if reply is None:
+            raise ValueError("回执已过期，请重新发起定位")
+        import webview
+
+        selected = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            directory=str(Path.home()),
+            save_filename="Aethercod.aetherlink",
+            file_types=("AetherAtlas 互通回复 (*.aetherlink)",),
+        )
+        if not selected:
+            return False
+        target = Path(selected[0])
+        if target.suffix.lower() != ".aetherlink":
+            target = target.with_suffix(".aetherlink")
+            if target.exists():
+                raise FileExistsError("目标已经存在，请在保存时确认覆盖或选择其他文件名")
+        write_json(reply, target)
+        return True
 
     @_serialized
     def delete_entity(self, entity_id: str) -> bool:
@@ -959,48 +1008,28 @@ class BridgeAPI:
 
     @_serialized
     def get_graph(self) -> dict[str, list[dict[str, Any]]]:
-        service = self._require_service()
+        self._require_service()
         assert self._conn is not None
         hidden_types = self._hidden_type_ids()
         saved_positions = {
             row["entity_id"]: (float(row["x"]), float(row["y"]))
-            for row in self._conn.execute(
-                "SELECT entity_id,x,y FROM entity_graph_positions"
-            )
+            for row in self._conn.execute("SELECT entity_id,x,y FROM entity_graph_positions")
         }
-        entities = [
-            entity for entity in service.entities.list() if entity.type_id not in hidden_types
-        ]
-        count = max(1, len(entities))
-        nodes = []
-        for index, entity in enumerate(entities):
+        nodes = self._visible_summaries(hidden_types)
+        count = len(nodes)
+        for index, node in enumerate(nodes):
             angle = 2 * math.pi * index / count - math.pi / 2
             radius = 0.39 if count > 1 else 0
-            nodes.append(
-                {
-                    "id": entity.id,
-                    "name": entity.name,
-                    "type_id": entity.type_id,
-                    "color": entity.color,
-                    "summary": entity.summary,
-                    "is_favorite": entity.is_favorite,
-                    "position_saved": entity.id in saved_positions,
-                    "x": saved_positions.get(
-                        entity.id,
-                        (0.5 + radius * math.cos(angle), 0.5 + radius * math.sin(angle)),
-                    )[0],
-                    "y": saved_positions.get(
-                        entity.id,
-                        (0.5 + radius * math.cos(angle), 0.5 + radius * math.sin(angle)),
-                    )[1],
-                }
+            node["position_saved"] = node["id"] in saved_positions
+            node["x"], node["y"] = saved_positions.get(
+                node["id"], (0.5 + radius * math.cos(angle), 0.5 + radius * math.sin(angle))
             )
         node_ids = {node["id"] for node in nodes}
         edges = [
             dict(row)
             for row in self._conn.execute(
                 "SELECT id,source_id,target_id,label FROM relations ORDER BY created_at,id"
-            ).fetchall()
+            )
             if row["source_id"] in node_ids and row["target_id"] in node_ids
         ]
         return {"nodes": nodes, "edges": edges}

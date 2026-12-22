@@ -1,0 +1,488 @@
+/* The toolbar responds to the graph viewport, including changes in sidebar width. */
+.graph-toolbar {
+  --graph-control-height: var(--control-height, 34px);
+  --graph-search-closed: 180px;
+  --graph-search-transition: 290ms var(--ease-out);
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  min-height: var(--toolbar-height, 52px);
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px var(--page-gutter, 16px);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.graph-heading, .graph-toolbar-actions, .graph-tool-group {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.graph-scope { display: contents; }
+.graph-heading { flex: 1 0 208px; gap: 8px; }
+.graph-heading > .entity-dot { flex: none; }
+.graph-heading h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--lg-panel-text);
+  font-size: 15px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+.graph-heading-mode {
+  color: var(--lg-panel-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.graph-stats, .graph-hop-label, .graph-zoom-level {
+  color: var(--lg-panel-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* Crossfade the counts in place while the filter group moves left. */
+.graph-stats {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+.graph-stats-text, .graph-stats-icons { grid-area: 1 / 1; }
+.graph-stats-text {
+  max-width: 24em;
+  overflow: hidden;
+  transition: opacity 120ms ease 90ms, max-width var(--graph-search-transition);
+}
+.graph-stats-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.graph-stats-icons > svg:last-of-type { margin-left: 5px; }
+.graph-toolbar[data-searching="true"] .graph-stats-text {
+  max-width: 0;
+  opacity: 0;
+  transition-delay: 0s;
+}
+.graph-toolbar[data-searching="true"] .graph-stats-icons {
+  opacity: 1;
+  transition-delay: 90ms;
+}
+.graph-toolbar-actions {
+  flex: 0 1 auto;
+  margin-inline-start: auto;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.graph-tool-group { flex: none; }
+.graph-types {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+.graph-types .dropdown { flex: none; width: 120px; }
+.graph-types .dropdown-trigger { anchor-name: --graph-type-button; }
+@supports (position-anchor: --graph-type-button) {
+  /* Keep the portaled type menu attached if clicking it also closes search. */
+  .app-shell:has(.graph-types .dropdown-trigger[aria-expanded="true"]) > .dropdown-menu {
+    position-anchor: --graph-type-button;
+    left: anchor(left) !important;
+  }
+}
+.graph-toolbar .graph-control,
+.graph-toolbar .dropdown-trigger {
+  display: inline-flex;
+  height: var(--graph-control-height);
+  min-height: var(--graph-control-height);
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--lg-hairline);
+  border-radius: var(--lg-control-radius);
+  color: var(--lg-foreground);
+  font-size: 12px;
+}
+.graph-toolbar .graph-icon-button {
+  width: var(--graph-control-height);
+  height: var(--graph-control-height);
+  justify-content: center;
+  padding: 0;
+}
+.graph-toolbar button:disabled { opacity: .42; cursor: default; }
+.graph-toolbar button.graph-control:hover:not(:disabled),
+.graph-toolbar .dropdown-trigger:is(:hover, [aria-expanded="true"]),
+.graph-filter-wrap:is(:hover, [data-active="true"]) {
+  --command-edge: color-mix(in srgb, var(--lg-focus) 52%, var(--lg-hairline));
+  border-color: var(--command-edge);
+  color: var(--lg-panel-text);
+}
+.graph-toolbar .graph-control[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--lg-focus) 48%, var(--lg-hairline));
+  color: var(--lg-panel-text);
+}
+
+/* A single track keeps both layout choices stable as the scene rearranges. */
+.graph-toolbar .graph-layout-toggle {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0;
+  height: var(--graph-control-height);
+  padding: 3px;
+  border: 1px solid var(--lg-hairline);
+  border-radius: var(--lg-control-radius);
+  background: var(--lg-inset);
+}
+.graph-layout-thumb {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc(50% - 3px);
+  border-radius: calc(var(--lg-control-radius) - 4px);
+  background: color-mix(in srgb, var(--lg-focus) 21%, var(--lg-card));
+  transition: transform 210ms var(--ease-out, ease-out);
+  pointer-events: none;
+}
+.graph-layout-toggle[data-layout="concentric"] .graph-layout-thumb { transform: translateX(100%); }
+.graph-layout-button {
+  display: inline-flex;
+  position: relative;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 9px;
+  border-radius: calc(var(--lg-control-radius) - 4px);
+  color: var(--lg-secondary);
+  font-size: 11px;
+  font-weight: 550;
+}
+.graph-layout-button:is(:hover, [aria-pressed="true"]) { color: var(--lg-panel-text); }
+.graph-zoom-controls { gap: 3px; }
+.graph-toolbar .graph-zoom-reset {
+  display: grid;
+  width: 44px;
+  height: var(--graph-control-height);
+  padding: 0;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.graph-zoom-reset:is(:hover, :focus-visible) .graph-zoom-level { color: var(--lg-focus); }
+.graph-toolbar .graph-hop-control { gap: 0; padding: 0; }
+.graph-hop-control button {
+  display: grid;
+  width: 24px;
+  height: 100%;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+}
+.graph-hop-control button:hover:not(:disabled) { background: var(--lg-selection-fill); }
+.graph-hop-control input {
+  width: 4ch;
+  height: 100%;
+  padding: 0 2px;
+  appearance: textfield;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.graph-hop-control input::-webkit-inner-spin-button,
+.graph-hop-control input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+
+/* Resize the actual flex item. Its right edge stays against the layout toggle. */
+.graph-filter-wrap {
+  --command-edge: var(--lg-hairline);
+  position: relative;
+  flex: 0 1 auto;
+  width: var(--graph-search-closed);
+  min-width: var(--graph-control-height);
+  height: var(--graph-control-height);
+  transition: width var(--graph-search-transition);
+}
+.graph-filter-wrap[data-open="true"] { z-index: 3; width: 300px; }
+.graph-filter-wrap .command-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.graph-filter-wrap[data-active="true"] .command-trigger > svg { color: var(--lg-focus); }
+.app-shell .graph-toolbar .graph-filter-wrap[data-open="true"] .command-surface {
+  background-color: color-mix(in srgb, var(--lg-overlay) 72%, var(--panel));
+}
+
+.graph-filter-menu {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 7px);
+  right: 0;
+  width: min(300px, 100cqw - 244px);
+  min-width: 100%;
+  max-height: min(310px, 56vh);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--lg-control-radius);
+  transform-origin: top right;
+}
+.graph-filter-menu > p { margin: 8px; color: var(--muted); font-size: 12px; }
+.graph-filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px 2px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--lg-hairline);
+}
+.graph-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 24px;
+  gap: 5px;
+  padding: 0 4px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: var(--lg-pill-radius);
+  background: var(--lg-selection-fill);
+  color: var(--lg-foreground);
+  font-size: 11px;
+}
+.graph-filter-chip button, .graph-filter-clear {
+  display: grid;
+  width: 19px;
+  height: 19px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--lg-panel-secondary);
+}
+.graph-filter-clear { margin-inline-start: auto; }
+.graph-filter-chip button:hover, .graph-filter-clear:hover {
+  background: var(--lg-inset);
+  color: var(--text);
+}
+.graph-filter-result {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  color: var(--lg-foreground);
+  text-align: left;
+  font-size: 12px;
+}
+.graph-filter-chip > span, .graph-filter-result > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-filter-result:is(:hover, :focus-visible) { background: var(--lg-selection-fill); color: var(--lg-panel-text); }
+.library-goo-menu.graph-node-menu { position: absolute; z-index: 4; }
+.graph-node-menu .library-goo-blobs {
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+}
+.graph-node-menu .library-goo-blob-position {
+  left: calc(50% - 20px);
+  top: calc(50% - 20px);
+}
+.graph-node-menu .library-goo-action[data-danger] { color: var(--danger); }
+.graph-node-menu .library-goo-action[data-danger]:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+
+/* The row arrangement depends only on available width, never on search state. */
+@container graph (max-width: 1390px) {
+  .graph-toolbar[data-local="true"] { --graph-search-closed: 128px; }
+  .graph-toolbar[data-local="true"] .command-keys, .graph-full-button > span { display: none; }
+  .graph-toolbar .graph-full-button { width: var(--graph-control-height); justify-content: center; padding: 0; }
+}
+@container graph (max-width: 1250px) {
+  .graph-toolbar[data-local="true"] { flex-wrap: wrap; }
+  .graph-toolbar[data-local="true"] .graph-toolbar-actions { flex-basis: 100%; }
+}
+@container graph (max-width: 1130px) {
+  .graph-toolbar { --graph-search-closed: 128px; gap: 7px 10px; }
+  .graph-filter-wrap .command-keys { display: none; }
+  .graph-types .dropdown { width: 104px; }
+  .graph-toolbar-actions { gap: 6px; }
+}
+@container graph (min-width: 991px) and (max-width: 1040px) {
+  .graph-toolbar .graph-layout-button { padding-inline: 6px; font-size: 10px; gap: 3px; }
+  .graph-types .dropdown { width: 96px; }
+  .graph-toolbar { padding-inline: 16px; }
+}
+@container graph (max-width: 990px) {
+  .graph-toolbar {
+    --graph-control-height: 32px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    padding-inline: 12px;
+    gap: 7px 6px;
+  }
+  .graph-scope {
+    display: flex;
+    grid-column: 1 / -1;
+    min-width: 0;
+    align-items: center;
+    gap: 10px;
+  }
+  .graph-toolbar[data-local="true"] .graph-scope { grid-column-end: 3; }
+  .graph-heading { flex-basis: 0; }
+  .graph-toolbar-actions { display: contents; }
+  .graph-local-controls { grid-area: 1 / 3; justify-self: end; }
+  .graph-zoom-controls { justify-self: end; }
+  .graph-toolbar .graph-control { padding-inline: 7px; }
+  .graph-toolbar .graph-icon-button, .graph-toolbar .graph-hop-control { padding: 0; }
+  .graph-types .dropdown { width: 96px; }
+}
+@container graph (max-width: 720px) {
+  .graph-toolbar, .graph-toolbar[data-local="true"] { --graph-search-closed: var(--graph-control-height); }
+  .graph-filter-wrap .command-label, .graph-layout-button > span { display: none; }
+}
+@container graph (max-width: 590px) {
+  .graph-toolbar { --graph-control-height: 30px; padding-inline: 10px; column-gap: 4px; }
+  .graph-hop-label { display: none; }
+  .graph-types .dropdown { width: 84px; }
+  .graph-layout-button { padding-inline: 8px; }
+  .graph-tool-group { gap: 4px; }
+  .graph-hop-control button { width: 20px; }
+  .graph-zoom-controls { gap: 2px; }
+  .graph-toolbar .graph-hop-max, .graph-toolbar .dropdown-trigger { padding-inline: 5px; font-size: 11px; }
+  .graph-toolbar[data-local="true"] .graph-stats-text { display: grid; text-align: end; font-size: 10px; }
+  .graph-toolbar[data-local="true"] .graph-stats-text > :nth-child(2) { display: none; }
+}
+
+/* Keep graph rasterization and invalidation inside the visible viewport. */
+.graph-canvas-wrap { position: relative; min-height: 0; flex: 1; overflow: clip; touch-action: none; isolation: isolate; contain: layout paint; cursor: grab; }
+.graph-canvas-wrap.is-panning { cursor: grabbing; }
+.graph-canvas { overflow: hidden; touch-action: none; }
+.graph-empty { height: 100%; cursor: default; }
+.graph-node { cursor: grab; outline: none; }
+.graph-node:has(.graph-node-hit:active) { cursor: grabbing; }
+.graph-viewport { position: absolute; inset: 0; transform-origin: 0 0; }
+.graph-viewport > .graph-canvas, .graph-canvas canvas, .graph-node-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* A single hit region across the graph avoids rebuilding thousands of
+   disjoint regions on every pan/zoom. Blank space still bubbles to the wrapper. */
+/* The wrapper captures the pointer. Don't propagate its cursor change to
+   thousands of hit targets on each pan start and release. */
+.graph-node-layer { transform-origin: 0 0; touch-action: none; pointer-events: auto; cursor: grab; }
+/* Reuse one composited surface during a gesture, then rasterize at the final zoom. */
+.graph-canvas-wrap.is-panning .graph-node-layer,
+.graph-node-layer.is-zooming { will-change: transform; }
+
+.graph-canvas :is(canvas:first-child, .graph-overview, .graph-captions) { transition: opacity 150ms ease; }
+.graph-canvas canvas.is-dimmed { opacity: .13; }
+.graph-overview.is-muted { opacity: .36; }
+.graph-captions.is-muted { opacity: 0; }
+
+.graph-page {
+  container: graph / inline-size;
+  --graph-node-base: #f4f6fc;
+  --graph-node-muted: #e7ebf6;
+  --graph-edge-glow: rgb(83 87 183 / 38%);
+  --graph-label-fill: #fbfcff;
+}
+.theme-dark .graph-page {
+  --graph-node-base: #242e4b;
+  --graph-node-muted: #161e37;
+  --graph-edge-glow: rgb(159 167 255 / 64%);
+  --graph-label-fill: #191e2e;
+}
+.graph-node-glass {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  border-radius: calc(12px * var(--graph-scale));
+  pointer-events: auto;
+  touch-action: none;
+}
+.graph-node-surface {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: max(.7px, calc(1px * var(--graph-scale))) solid color-mix(in srgb, var(--node-color) 31%, var(--lg-hairline));
+  border-radius: inherit;
+  /* Opaque backing keeps moving stars behind the node, even when de-emphasized. */
+  background-color: var(--graph-node-base);
+  background-image: linear-gradient(140deg, color-mix(in srgb, var(--node-color) 9%, transparent), transparent);
+  box-shadow: var(--lg-rim-shadow), 0 3px 9px color-mix(in srgb, var(--lg-shadow) 55%, transparent);
+  pointer-events: none;
+  transition: background-color 190ms ease, box-shadow 190ms ease, border-color 190ms ease;
+}
+.graph-node-copy, .graph-node-star { position: relative; }
+.graph-node-copy { display: grid; min-width: 0; gap: calc(3px * var(--graph-scale)); line-height: 1.15; }
+.graph-node-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-node-name { color: var(--lg-foreground); font-size: calc(14px * var(--graph-scale)); font-weight: 620; }
+.graph-node-type { color: var(--lg-secondary); font-size: calc(11px * var(--graph-scale)); }
+.graph-node-star {
+  width: calc(7px * var(--graph-scale));
+  height: calc(7px * var(--graph-scale));
+  flex: none;
+  border-radius: 100%;
+  background-color: color-mix(in srgb, var(--node-color) 86%, var(--text));
+  box-shadow: 0 0 7px color-mix(in srgb, var(--node-color) 64%, transparent);
+}
+.graph-node-position { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.graph-node-layer.has-spotlight .graph-node-position:not(.is-spotlight, .is-neighbor, [data-search-match]) .graph-node-hit { opacity: .32; }
+.graph-node-layer.has-spotlight .graph-node-position:not(.is-spotlight, .is-neighbor, [data-search-match]) .graph-node-surface {
+  background-color: var(--graph-node-muted);
+  border-color: var(--lg-hairline);
+  box-shadow: none;
+}
+.graph-node-position.is-neighbor { z-index: 1; }
+.graph-node-position[data-centered="true"] { z-index: 2; }
+.graph-node-position:is(.is-spotlight, :has(.graph-node-hit:focus-visible)) { z-index: 3; }
+.graph-node-position:is(.is-spotlight, .is-neighbor, [data-centered="true"], [data-search-match], :has(.graph-node-hit:focus-visible)) .graph-node-surface {
+  border-color: color-mix(in srgb, var(--node-color) 62%, var(--lg-hairline));
+  box-shadow: var(--lg-rim-shadow),
+    0 0 17px color-mix(in srgb, var(--node-color) 35%, transparent);
+}
+.graph-node[data-centered="true"] .graph-node-surface { outline: 1px solid var(--node-color); }
+.graph-node:has(.graph-node-hit:focus-visible) { outline: 2px solid var(--text); outline-offset: 3px; }
+.graph-node-surface::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: linear-gradient(114deg, transparent 28%, rgb(255 255 255 / 24%) 49%, transparent 68%);
+  background-size: 230% 100%;
+  background-position: 100% 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 170ms ease, background-position 380ms cubic-bezier(.22, 1, .36, 1);
+  content: "";
+}
+.app-shell[data-feedback="true"] .graph-node-position:is(.is-spotlight, [data-centered="true"]) .graph-node-surface::after {
+  opacity: .42;
+  background-position: 0 0;
+}
+/* Don't allocate an animation layer per card when spotlighting a large graph. */
+.graph-node-layer[data-dense="true"] :is(.graph-node-hit, .graph-node-surface),
+.app-shell[data-feedback="false"] :is(.graph-node-hit, .graph-node-surface, .graph-canvas canvas) { transition: none; }
+.app-shell[data-feedback="true"] .graph-node-layer[data-dense="true"] .graph-node-glass {
+  transition: transform 160ms var(--ease-out);
+}
+.app-shell[data-feedback="true"] .graph-node-layer[data-dense="true"] .graph-node-glass:hover {
+  transform: scale(1.05);
+}
+/* Keep pointer targets stable. Rendering transient labels in this DOM tree
+   causes WebView2 to repeatedly lay out the surrounding thousands of cards. */
+.graph-node-layer.is-overview .graph-node-position:not([data-centered="true"], [data-search-match], :focus-within) {
+  z-index: auto;
+  .graph-node-glass { isolation: auto; touch-action: auto; }
+  .graph-node-surface, .graph-node-star, .graph-node-copy { display: none; }
+  .graph-node-hit { opacity: 1; }
+}

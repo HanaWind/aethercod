@@ -17,6 +17,7 @@ from .models import (
     normalize_uuid,
     validate_date_parts,
 )
+from .note_links import NoteTargets, note_links
 from .repositories import (
     AliasRepository,
     EntityRepository,
@@ -26,8 +27,6 @@ from .repositories import (
     normalize,
     atomic,
 )
-
-WIKILINK = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
 
 
 class SearchService:
@@ -194,14 +193,15 @@ class ValidationService:
                             )
                         )
 
+        targets = NoteTargets(self.conn)
         for e in entities:
-            for token in WIKILINK.findall(e.notes or ""):
-                target = self._resolve_entity_token(token, by_id)
+            for token in note_links(e.notes or ""):
+                target = by_id.get(targets.resolve_id(token) or "")
                 if target is None:
                     issues.append(
                         ValidationIssue(
                             "missing_wikilink",
-                            f"正文引用不存在的 UUID：{token}",
+                            f"正文引用不存在的词条：{token}",
                             entity_id=e.id,
                             token=token,
                         )
@@ -240,13 +240,6 @@ class ValidationService:
             for row in duplicate_relations
         )
         return issues
-
-    @staticmethod
-    def _resolve_entity_token(token: str, by_id: dict[str, Entity]) -> Entity | None:
-        try:
-            return by_id.get(normalize_uuid(token))
-        except ValueError:
-            return None
 
     def validate_uuid(self, value: str) -> str:
         return normalize_uuid(value)

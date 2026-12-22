@@ -1,10 +1,10 @@
-import { useRef, type CSSProperties, type MouseEvent } from "react";
+import { memo, useEffect, useRef, type CSSProperties, type MouseEvent } from "react";
 import type { TimelineEntry } from "./api";
 import { translate, type Language } from "./i18n";
 import type { TimelineMode } from "./timelinePreferences";
 import { formatWorldDate } from "./worldDate";
 
-export default function TimelineEventCard({
+export default memo(function TimelineEventCard({
   event, mode, era, language, color, motionEnabled, onDetails, onEntry, onContextMenu,
 }: {
   event: TimelineEntry;
@@ -13,35 +13,41 @@ export default function TimelineEventCard({
   language: Language;
   color: string;
   motionEnabled: boolean;
-  onDetails: () => void;
-  onEntry: () => void;
-  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
+  onDetails: (event: TimelineEntry) => void;
+  onEntry: (id: string) => void;
+  onContextMenu: (pointer: MouseEvent<HTMLElement>, event: TimelineEntry) => void;
 }) {
   const surface = useRef<HTMLDivElement>(null);
+  const frame = useRef(0);
   const date = formatWorldDate(event, era, language);
   const title = event.label || event.date_kind;
 
-  const tilt = (pointer: MouseEvent<HTMLElement>) => {
-    if (!motionEnabled || !surface.current) return;
-    const bounds = pointer.currentTarget.getBoundingClientRect();
-    const normalized = (distance: number, size: number) => Math.max(-1, Math.min(1, 2 * distance / size - 1));
-    const nx = normalized(pointer.clientX - bounds.left, bounds.width);
-    const ny = normalized(pointer.clientY - bounds.top, bounds.height);
-    const style = surface.current.style;
-    style.setProperty("--timeline-tilt-x", -ny * 6 + "deg");
-    style.setProperty("--timeline-tilt-y", nx * 6 + "deg");
-    style.setProperty("--timeline-glare-x", (1 + nx) * 50 + "%");
-    style.setProperty("--timeline-glare-y", (1 + ny) * 50 + "%");
+  useEffect(() => () => cancelAnimationFrame(frame.current), [motionEnabled]);
+
+  const tilt = ({ currentTarget, clientX, clientY }: MouseEvent<HTMLElement>) => {
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      if (!surface.current) return;
+      const bounds = currentTarget.getBoundingClientRect();
+      const x = (clientX - bounds.left) / bounds.width;
+      const y = (clientY - bounds.top) / bounds.height;
+      const style = surface.current.style;
+      style.setProperty("--timeline-tilt-x", (0.5 - y) * 6 + "deg");
+      style.setProperty("--timeline-tilt-y", (x - 0.5) * 6 + "deg");
+      style.setProperty("--timeline-glare-x", x * 100 + "%");
+      style.setProperty("--timeline-glare-y", y * 100 + "%");
+    });
   };
 
   const resetTilt = () => {
+    cancelAnimationFrame(frame.current);
     surface.current?.style.removeProperty("--timeline-tilt-x");
     surface.current?.style.removeProperty("--timeline-tilt-y");
   };
 
   const contents = (
     <>
-      <button type="button" className="timeline-card-details" aria-label={title + " · " + date} onClick={onDetails} />
+      <button type="button" className="timeline-card-details" aria-label={title + " · " + date} onClick={() => onDetails(event)} />
       <span className="timeline-card-date">{date}</span>
       <div className="timeline-card-copy">
         <strong>{title}</strong>
@@ -52,7 +58,7 @@ export default function TimelineEventCard({
           title={translate(language, "打开关联词条") + " · " + event.name}
           onClick={(pointer) => {
             pointer.stopPropagation();
-            onEntry();
+            onEntry(event.entity_id);
           }}>
           <span aria-hidden="true" />{event.name}
         </button>
@@ -64,7 +70,7 @@ export default function TimelineEventCard({
     <article
       className="timeline-event-card"
       style={{ "--timeline-color": color } as CSSProperties}
-      onContextMenu={onContextMenu}
+      onContextMenu={(pointer) => onContextMenu(pointer, event)}
       onMouseMove={motionEnabled ? tilt : undefined}
       onMouseLeave={resetTilt}
     >
@@ -74,4 +80,4 @@ export default function TimelineEventCard({
       </div>
     </article>
   );
-}
+});

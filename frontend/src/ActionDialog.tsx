@@ -1,8 +1,12 @@
 import { AnimatePresence, motion } from "framer-motion";
+import { useModal } from "./useModal";
+import { translate, type Language } from "./i18n";
+import { Glass } from "glisse";
 import { CircleAlert } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { glassFade, glassSlide } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 
 type Request = {
   title: string;
@@ -16,7 +20,8 @@ const DialogContext = createContext<
 >(async () => null);
 export const useActionDialog = () => useContext(DialogContext);
 
-export function ActionDialogProvider({ children }: { children: ReactNode }) {
+export function ActionDialogProvider({ children, language }: { children: ReactNode; language: Language }) {
+  const { active } = useMotionPreferences();
   const [dialog, setDialog] = useState<
     (Request & { resolve: (value: string | null) => void }) | null
   >(null);
@@ -28,6 +33,7 @@ export function ActionDialogProvider({ children }: { children: ReactNode }) {
     dialog?.resolve(value);
     setDialog(null);
   };
+  const modal = useModal<HTMLFormElement>(!!dialog, () => close(null));
   const shell = document.querySelector(".app-shell");
   return (
     <DialogContext.Provider
@@ -48,24 +54,21 @@ export function ActionDialogProvider({ children }: { children: ReactNode }) {
             {dialog && (
               <motion.div
                 className="modal-scrim"
-                {...glassFade}
+                {...(active.menus && glassFade)}
                 onMouseDown={() => close(null)}
               >
                 <motion.form
-                  role="dialog"
-                  aria-modal="true"
+                  {...modal}
                   aria-label={dialog.title}
                   className="create-dialog action-dialog"
-                  {...glassSlide(8)}
+                  {...(active.menus && glassSlide(8))}
                   onMouseDown={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") close(null);
-                  }}
                   onSubmit={(event) => {
                     event.preventDefault();
                     close(input.trim());
                   }}
                 >
+                  <Glass className="optical-surface optical-overlay" aria-hidden="true" />
                   <h2 className={dialog.danger ? "danger-dialog-title" : ""}>
                     {dialog.danger && <CircleAlert size={19} />}
                     {dialog.title}
@@ -76,19 +79,19 @@ export function ActionDialogProvider({ children }: { children: ReactNode }) {
                       aria-label={dialog.title}
                       value={input}
                       required
-                      autoFocus
+                      data-initial-focus
                       onFocus={(event) => event.currentTarget.select()}
                       onChange={(event) => setInput(event.target.value)}
                     />
                   )}
                   <div className="dialog-actions">
                     <button
-                      autoFocus={dialog.initialValue === undefined}
+                      data-initial-focus={dialog.initialValue === undefined || undefined}
                       className="secondary-button"
                       type="button"
                       onClick={() => close(null)}
                     >
-                      取消
+                      {translate(language, "取消")}
                     </button>
                     <button
                       className={`primary-button ${dialog.danger ? "danger-button" : ""}`}

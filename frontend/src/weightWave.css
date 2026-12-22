@@ -1,0 +1,32 @@
+.weight-wave {
+  position: relative;
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.weight-wave-letter {
+  display: inline-block;
+  white-space: pre;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .weight-wave[data-animated="true"] .weight-wave-letter {
+    --emphasis: 0;
+    display: inline-grid;
+    justify-items: center;
+    opacity: calc(.42 + .58 * var(--emphasis));
+  }
+  .weight-wave[data-animated="true"] .weight-wave-letter > span {
+    grid-area: 1 / 1;
+    font-weight: 100;
+    opacity: calc(1 - var(--emphasis));
+  }
+  .weight-wave[data-animated="true"] .weight-wave-letter::after {
+    content: attr(data-letter);
+    grid-area: 1 / 1;
+    font-weight: 800;
+    opacity: var(--emphasis);
+  }
+}

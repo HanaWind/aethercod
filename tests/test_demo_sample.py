@@ -16,18 +16,23 @@ def test_demo_sample_covers_all_types_dates_connected_relations_and_validation()
         entities = service.entities.list()
         counts = Counter(entity.type_id for entity in entities)
         assert counts.keys() == {entity_type.id for entity_type in types}
-        assert all(counts[entity_type.id] >= 3 for entity_type in types)
+        assert set(counts.values()) == {18}
         assert all(
             entity.summary and entity.aliases and entity.tags and entity.custom_fields and entity.notes
             for entity in entities
         )
         assert all(entity.dates for entity in entities)
+        years = {date["year"] for entity in entities for date in entity.dates}
+        assert len(years) >= 180
+        assert max(years) - min(years) >= 1000
 
         adjacency = {entity.id: set() for entity in entities}
         for entity in entities:
             for relation in service.relation_rows(entity.id):
                 adjacency[entity.id].add(relation["other_id"])
         assert all(adjacency.values())
+        # Distinct neighbors count once in each direction, even for parallel labels.
+        assert sum(map(len, adjacency.values())) // 2 >= 400
         visited = set()
         queue = deque([entities[0].id])
         while queue:
@@ -44,5 +49,5 @@ def test_demo_sample_covers_all_types_dates_connected_relations_and_validation()
     api = BridgeAPI()
     state = api.open_project(str(path))
     assert state["project"]["name"] == "Aethercod 演示世界"
-    assert len(state["entities"]) == 27
+    assert len(state["entities"]) == 162
     api.close_project()

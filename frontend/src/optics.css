@@ -1,0 +1,231 @@
+.app-shell :is(.toolbar, .timeline-view-header, .graph-toolbar, .create-dialog, .recent-library) {
+  position: relative;
+  isolation: isolate;
+}
+.app-shell :is(.toolbar, .create-dialog, .recent-library) {
+  background: transparent;
+  backdrop-filter: none;
+}
+.app-shell :is(.create-dialog, .recent-library) {
+  border-color: transparent;
+  box-shadow: none;
+}
+.app-shell :is(.optical-surface, .timeline-event-glass) {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.app-shell .optical-surface { z-index: -1; }
+.app-shell .timeline-event-glass {
+  border-radius: inherit;
+}
+
+.app-shell :is(.optical-toolbar, .optical-overlay) {
+  --lg-blur: 10px;
+  --lg-glass-depth: .35;
+  --lg-glass-bend: 1.2;
+  --lg-glass-dispersion: .4;
+  --lg-rim-shine: .95;
+  --lg-saturate: 1.6;
+  --lg-edge: var(--lg-hairline);
+}
+.app-shell .optical-toolbar {
+  --lg-glass: var(--lg-frame);
+  --lg-drop: transparent;
+}
+.app-shell .optical-overlay.lg-glass {
+  --lg-glass: var(--lg-panel-fill);
+  background-image: none;
+  border: 1px solid var(--lg-panel-edge);
+  backdrop-filter: blur(var(--lg-panel-blur));
+  box-shadow: var(--lg-overlay-shadow);
+}
+.app-shell .optical-overlay > .lg-drawn { visibility: hidden; }
+.app-shell.theme-light {
+  --lg-drop: rgb(54 73 117 / 9%);
+}
+
+.app-shell :is(.timeline-card-list, .timeline-event-card .timeline-card) {
+  border-radius: var(--lg-panel-radius);
+  border-color: color-mix(in srgb, var(--timeline-color) 26%, transparent);
+}
+.app-shell .timeline-event-card:is(:hover, :focus-within) .timeline-card {
+  border-color: color-mix(in srgb, var(--timeline-color) 64%, transparent);
+}
+.app-shell .graph-node .graph-node-hit {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: calc(9px * var(--graph-scale));
+  padding: 0 calc(12px * var(--graph-scale));
+  border-radius: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: inherit;
+  transition: opacity 190ms ease;
+  scale: none;
+}
+.app-shell:not(.motion-disabled) .graph-node .graph-node-hit:is(:hover, :active) { scale: none; }
+
+.app-shell .startup-welcome .optical-card.lg-glass {
+  --lg-glass: var(--lg-base);
+  --lg-glass-clear: color-mix(in srgb, var(--lg-glass) 48%, transparent);
+  --lg-blur: 8px;
+  --lg-glass-depth: .22;
+  --lg-glass-bend: .85;
+  --lg-glass-dispersion: .15;
+  --lg-rim-shine: .72;
+  --lg-saturate: 1.5;
+  --lg-edge: var(--lg-hairline);
+  --lg-drop: var(--lg-shadow);
+}
+
+.app-shell .startup-welcome .optical-card.lg-glass[data-variant="clear"] { --lg-blur: 2px; }
+
+.app-shell[data-theme="dark"] .startup-welcome .optical-card.lg-glass {
+  --lg-glass: rgb(15 23 42 / 45%);
+  --lg-edge: rgb(213 225 255 / 8%);
+  --lg-rim-shine: .08;
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--lg-edge), 0 3px 12px var(--lg-shadow);
+}
+.app-shell[data-theme="dark"] .startup-welcome .optical-card > .lg-drawn::after {
+  background: none;
+}
+/* Keep the outline above the drawn glass, including during hover and focus. */
+.app-shell[data-theme="dark"] .startup-welcome .optical-card[data-variant="clear"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgb(180 201 255 / 36%);
+  pointer-events: none;
+  transition: border-color var(--duration-fast) ease;
+}
+.app-shell[data-theme="dark"] .startup-welcome :is(.startup-action, .recent-library):is(:hover, :focus-within) > .optical-card[data-variant="clear"]::before {
+  border-color: rgb(196 214 255 / 62%);
+}
+.app-shell[data-theme="dark"] .recent-badge { box-shadow: none; }
+.app-shell.motion-disabled .startup-welcome .lg-glass {
+  scale: none !important;
+  translate: none !important;
+}
+
+.app-shell .startup-mark.lg-glass {
+  width: clamp(100px, 16vh, 140px);
+  height: clamp(100px, 16vh, 140px);
+  border: 0;
+  border-radius: 50%;
+  --lg-glass: rgb(255 255 255 / 2%);
+  --lg-glass-clear: var(--lg-glass);
+  --lg-glass-depth: .55;
+  --lg-glass-bend: 1.7;
+  --lg-glass-dispersion: 1.3;
+  --lg-glass-zoom: 1.28;
+  --lg-blur: 0px;
+  --lg-saturate: 1.25;
+  --lg-rim-shine: .85;
+}
+.app-shell[data-theme="dark"] .startup-mark.lg-glass { --lg-rim-shine: .55; }
+.startup-mark img { position: relative; }
+.startup-action { position: relative; border-radius: 12px; }
+.startup-action > .optical-card {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.startup-action > button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 136px;
+  min-height: 44px;
+  padding-inline: 16px;
+  border-radius: inherit;
+  color: inherit;
+  font: 700 13.4px/1.5 var(--font-sans);
+  text-rendering: geometricPrecision;
+}
+.recent-library-glass { display: flex; flex: 1; min-width: 0; border-radius: inherit; }
+.startup-action > [data-tint] + button { color: #0f172a; }
+.app-shell[data-theme="dark"] .startup-action > [data-tint] + button { color: #fff; }
+
+/* Keep the bright rim used by the welcome lens out of workspace glass. */
+.app-shell[data-theme="dark"][data-workspace="true"] {
+  --lg-hairline: rgb(213 225 255 / 8%);
+  --lg-top: rgb(232 242 255 / 7%);
+  --lg-bottom: rgb(159 179 229 / 8%);
+  --lg-rim-shadow: inset 0 1px 0 var(--lg-top), inset 0 -1px 0 var(--lg-bottom);
+}
+.app-shell[data-theme="dark"][data-workspace="true"] .optical-toolbar {
+  --lg-rim-shine: .12;
+  --lg-edge: rgb(214 226 255 / 6%);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .app-shell :is(.optical-overlay, .optical-toolbar) {
+    background-color: var(--lg-fallback);
+    backdrop-filter: none;
+  }
+}
+
+/* Keep backdrop sampling on the painted surface from its first frame. */
+.app-shell :is(.timeline-card-list, .timeline-event-card .timeline-card) {
+  background: linear-gradient(145deg, var(--lg-top), transparent 70%), var(--lg-panel-fill);
+  backdrop-filter: var(--lg-backdrop);
+  box-shadow: var(--lg-rim-shadow), var(--lg-card-shadow);
+}
+
+/* The toolbar supplies the glass. Each control only paints its fill and border. */
+.app-shell .timeline-view-header :is(.timeline-era-chip, .timeline-year-filters, .timeline-type-filter),
+.app-shell .graph-toolbar :is(.graph-control, .dropdown-trigger, .command-surface) {
+  background: var(--lg-panel-fill);
+}
+.app-shell .graph-toolbar .graph-control:is([aria-pressed="true"], .is-active) {
+  background-color: color-mix(in srgb, var(--accent) 23%, var(--lg-panel-fill));
+}
+
+/* Same selection and keyboard cues in the workspace palette and filter menus. */
+.app-shell :is(.dropdown-menu button, .palette-result) {
+  border-radius: var(--lg-control-radius);
+  scroll-margin-block: 5px;
+}
+.app-shell :is(.dropdown-menu button[aria-checked="true"], .palette-result.highlighted) {
+  background: var(--lg-selection-fill);
+  color: var(--lg-panel-text);
+  box-shadow: inset 3px 0 var(--lg-focus);
+}
+.app-shell .dropdown-menu button > span,
+.app-shell .action-dialog :is(h2, p) { overflow-wrap: anywhere; }
+.app-shell .dropdown-menu button > svg { flex: none; color: var(--lg-focus); }
+.app-shell .dropdown-menu button[role="menuitem"] {
+  margin-top: 4px;
+  border-top: 1px solid var(--line-strong);
+  color: var(--lg-panel-secondary);
+}
+.app-shell :is(.dropdown-menu, .command-palette, .create-dialog) button:focus-visible,
+.app-shell .dropdown-trigger:focus-visible {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: -2px;
+}
+.app-shell .palette-result-copy strong { font-size: 13px; color: var(--lg-panel-text); }
+.app-shell .palette-result-copy small { font-size: 11px; color: var(--lg-panel-secondary); }
+.app-shell .modal-scrim:has(> .create-dialog) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.app-shell .create-dialog .dialog-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.app-shell .create-dialog .dialog-actions button { min-width: 76px; min-height: 34px; }
+@media (max-height: 680px) {
+  .app-shell .modal-scrim:has(> .create-dialog) { padding-block: 20px; }
+}

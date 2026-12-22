@@ -128,7 +128,21 @@ export type TimelineEntry = {
   end_date_value: string | null;
 };
 
+export type AtlasSummary = {id:string; name:string; summary:string; category:string; deleted:boolean; revision:number}
+export type AtlasMarker = {feature_id:string; map_id:string; name:string; path:string[]; metres:[number,number]}
+export type AtlasLink = {project:string; locations:AtlasMarker[]}
+export type AtlasReceipt = {request_id:string; payload:{entity:AtlasSummary; result:"not_found"|"ok"}}
+export type AtlasRequest = AtlasLink & {
+  action:"proposal"|"open_entity"; current:AtlasSummary|null; incoming:AtlasSummary
+  base:AtlasSummary|null; focus:string; duplicate:AtlasReceipt|null
+}
+
 export type BridgeApi = {
+  atlas_preview(content:string): Promise<AtlasRequest>;
+  atlas_apply(content:string,expected:AtlasSummary|null,take:string[],focus:string): Promise<AtlasReceipt>;
+  atlas_links(entity:string): Promise<AtlasLink[]>;
+  atlas_locate(project:string,entity:string,focus:string): Promise<AtlasReceipt>;
+  atlas_export(request_id:string): Promise<boolean>;
   get_state(): Promise<ProjectState>;
   open_project(path?: string): Promise<ProjectState>;
   create_project(

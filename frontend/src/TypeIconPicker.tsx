@@ -38,6 +38,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { glassSlide } from "./glassMotion";
+import { useMotionPreferences } from "./MotionPreferences";
 import { translate, type Language } from "./i18n";
 
 const GROUPS: Array<{
@@ -135,6 +136,7 @@ export default function TypeIconPicker({
   onChange: (value: string) => void;
   disabled?: boolean;
 }) {
+  const { active } = useMotionPreferences();
   const [position, setPosition] = useState<{
     left: number;
     width: number;
@@ -167,7 +169,7 @@ export default function TypeIconPicker({
         setPosition(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
       setPosition(null);
       root.current?.querySelector("button")?.focus();
@@ -227,7 +229,7 @@ export default function TypeIconPicker({
             role="dialog"
             aria-label={title}
             style={position!}
-            {...glassSlide(position?.bottom ? 4 : -4)}
+            {...(active.menus && glassSlide(position?.bottom ? 4 : -4))}
             onMouseDown={(event) => event.stopPropagation()}
             transition={{ duration: 0.15 }}
           >

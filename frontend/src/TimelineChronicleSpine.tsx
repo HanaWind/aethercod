@@ -23,7 +23,10 @@ export default function TimelineChronicleSpine({ events, colors }: {
       }
       return y;
     };
+    let frame = 0;
+    let previousColors = "";
     const measure = () => {
+      frame = 0;
       const tint = (color: string) => "color-mix(in oklch, " + color + " var(--timeline-spine-tint), white)";
       const stops = anchors.map((mark) => ({
         y: topInTrack(mark),
@@ -31,30 +34,40 @@ export default function TimelineChronicleSpine({ events, colors }: {
       })).sort((left, right) => left.y - right.y);
       const firstColor = stops[0]?.color;
       const lastColor = stops.at(-1)?.color;
-      line.style.setProperty("--timeline-spine-colors", firstColor
+      const dividerPositions = dividers.map((divider) => topInTrack(divider) + divider.offsetHeight / 2);
+      const nextColors = firstColor
         ? [firstColor + " 0px", ...stops.map(({ color, y }) => color + " " + y + "px"), lastColor + " 100%"].join(", ")
-        : "var(--accent), transparent");
+        : "var(--accent), transparent";
+      if (nextColors !== previousColors) {
+        line.style.setProperty("--timeline-spine-colors", nextColors);
+        previousColors = nextColors;
+      }
       if (!stops.length) return;
       let index = 0;
-      for (const divider of dividers) {
-        const y = topInTrack(divider) + divider.offsetHeight / 2;
+      dividers.forEach((divider, dividerIndex) => {
+        const y = dividerPositions[dividerIndex];
         while (index < stops.length - 1 && stops[index].y < y) index++;
         const next = stops[index];
         const previous = stops[Math.max(0, index - 1)];
         const weight = previous.y === next.y ? 0 : Math.max(0, Math.min(1, (y - previous.y) / (next.y - previous.y)));
-        divider.style.setProperty("--timeline-era-tone",
-          "color-mix(in oklab, " + next.color + " " + weight * 100 + "%, " + previous.color + ")");
-      }
+        const tone = "color-mix(in oklab, " + next.color + " " + weight * 100 + "%, " + previous.color + ")";
+        if (divider.style.getPropertyValue("--timeline-era-tone") !== tone) divider.style.setProperty("--timeline-era-tone", tone);
+      });
     };
 
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    });
     observer.observe(track);
     for (const anchor of anchors) {
       const row = anchor.closest(".timeline-row-axis");
       if (row) observer.observe(row);
     }
     measure();
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [events, colors]);
 
   return <div className="timeline-axis-spine" ref={spine} aria-hidden="true" />;

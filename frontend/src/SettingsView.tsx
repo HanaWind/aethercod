@@ -1,12 +1,16 @@
+import { Glass } from "glisse";
+import { motionOptions, useMotionPreferences } from "./MotionPreferences";
+import SidebarToggle from "./SidebarToggle";
 import { useActionDialog } from "./ActionDialog";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import Dropdown from "./Dropdown";
 import { TimelineEraPreferences, TimelineModeControl } from "./TimelineModeControl";
 import type { TimelineMode } from "./timelinePreferences";
-import { glassFade, glassSlide } from "./glassMotion";
+import { viewFadeTransition } from "./glassMotion";
+import ViewFade, { sectionFade } from "./ViewFade";
 import {
-  ChevronDown,
-  Check,
+  FolderOpen,
+  ListTree,
   CirclePlus,
   Eye,
   EyeOff,
@@ -19,7 +23,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   desktopApi,
   type EntityType,
@@ -29,19 +33,40 @@ import {
 import TypeIconPicker, { getTypeIcon } from "./TypeIconPicker";
 import { displayFieldName, displayTypeName, translate, type Language } from "./i18n";
 
-const FIELD_TYPES = [
-  "text",
-  "textarea",
-  "integer",
-  "number",
-  "boolean",
-  "date",
-  "choice",
-  "multiselect",
-  "json",
-  "entity_ref",
-  "entity_refs",
-];
+const FIELD_TYPES: Record<string, Record<Language, string>> = {
+  text: { zh: "单行文本", en: "Text" },
+  textarea: { zh: "多行文本", en: "Multiline text" },
+  integer: { zh: "整数", en: "Integer" },
+  number: { zh: "小数", en: "Decimal" },
+  boolean: { zh: "布尔", en: "Yes / No" },
+  date: { zh: "日期", en: "Date" },
+  choice: { zh: "单选", en: "Single choice" },
+  multiselect: { zh: "多选", en: "Multiple choice" },
+  json: { zh: "JSON", en: "JSON" },
+  entity_ref: { zh: "单词条引用", en: "Entry reference" },
+  entity_refs: { zh: "多词条引用", en: "Entry references" },
+};
+
+function fieldTypeLabel(language: Language, value: string) {
+  return FIELD_TYPES[value]?.[language] ?? value;
+}
+
+function SettingReveal({ motionEnabled, children }: { motionEnabled: boolean; children: ReactNode }) {
+  const present = useIsPresent();
+  const collapsed = { height: 0, opacity: 0 };
+  return (
+    <motion.div
+      className="settings-reveal"
+      inert={!present}
+      initial={motionEnabled ? collapsed : false}
+      animate={{ height: "auto", opacity: 1 }}
+      exit={motionEnabled ? collapsed : undefined}
+      transition={motionEnabled ? viewFadeTransition : { duration: 0 }}
+    >
+      {children}
+    </motion.div>
+  );
+}
 
 type FieldDraft = {
   id?: string;
@@ -64,6 +89,9 @@ const emptyField = (typeId: string): FieldDraft => ({
 
 export default function SettingsView({
   state,
+  motionEnabled,
+  sidebarOpen,
+  onToggleSidebar,
   initialTab,
   initialTypeId,
   onProjectUpdated,
@@ -72,14 +100,14 @@ export default function SettingsView({
   language,
   onLanguageChange,
   onError,
-  particlesEnabled,
-  transitionsEnabled,
+  onSaved,
   timelineMode,
   onTimelineModeChange,
-  onParticlesChange,
-  onTransitionsChange,
 }: {
   state: ProjectState;
+  motionEnabled: boolean;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   initialTab: "library" | "types";
   initialTypeId: string;
   onProjectUpdated: (state: ProjectState) => void;
@@ -88,13 +116,11 @@ export default function SettingsView({
   language: Language;
   onLanguageChange: (language: Language) => void;
   onError: (message: string) => void;
-  particlesEnabled: boolean;
-  transitionsEnabled: boolean;
+  onSaved: () => void;
   timelineMode: TimelineMode;
   onTimelineModeChange: (mode: TimelineMode) => void;
-  onParticlesChange: (enabled: boolean) => void;
-  onTransitionsChange: (enabled: boolean) => void;
 }) {
+  const { settings, active, change, reduced } = useMotionPreferences();
   const actionDialog = useActionDialog();
   const [tab, setTab] = useState<"library" | "types">(initialTab);
   const [project, setProject] = useState(state.project);
@@ -110,9 +136,12 @@ export default function SettingsView({
   const [fieldDraft, setFieldDraft] = useState<FieldDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMode, setSaveMode] = useState(state.save_mode);
-  const [saveInterval, setSaveInterval] = useState(state.save_interval);
+  const [saveInterval, setSaveInterval] = useState<number | "">(state.save_interval);
   const [savingPolicy, setSavingPolicy] = useState(false);
-  const [saveNotice, setSaveNotice] = useState(0);
+  const fieldEditor = useRef<HTMLFormElement>(null);
+
+  const visibleTypes = types.filter((type) => !type.hidden);
+  const hiddenTypes = types.filter((type) => type.hidden);
 
   const selectedType = types.find((type) => type.id === selectedTypeId);
   const savedField = fields.find((field) => field.id === fieldDraft?.id);
@@ -123,6 +152,7 @@ export default function SettingsView({
     fieldDraft.description !== (savedField?.description ?? "") ||
     fieldDraft.options !== (savedField?.options.join(", ") ?? "")
   );
+  const hasTypeChanges = selectedType !== undefined && (typeName !== selectedType.name || typeIcon !== selectedType.icon);
   const hasChanges =
     (project !== null && state.project !== null && (
       project.name !== state.project.name ||
@@ -132,22 +162,17 @@ export default function SettingsView({
     )) ||
     saveMode !== state.save_mode ||
     (saveMode === "interval" && saveInterval !== state.save_interval) ||
-    (selectedType !== undefined && (typeName !== selectedType.name || typeIcon !== selectedType.icon)) ||
-    newTypeName !== "" || hasFieldChanges;
+    hasTypeChanges || newTypeName !== "" || hasFieldChanges;
   useLayoutEffect(() => {
     onDirtyChange(hasChanges);
     return () => onDirtyChange(false);
   }, [hasChanges, onDirtyChange]);
 
-  useEffect(() => {
-    if (!saveNotice) return;
-    const timeout = window.setTimeout(() => setSaveNotice(0), 3_000);
-    return () => window.clearTimeout(timeout);
-  }, [saveNotice]);
-
+  // Saving a different form returns a fresh copy of the entire ProjectState.
+  // Object identity alone must not reset other, still unsaved forms.
   useEffect(() => {
     setProject(state.project);
-  }, [state.project]);
+  }, [state.project?.path, state.project?.name, state.project?.era_name, state.project?.author, state.project?.description]);
 
   useEffect(() => {
     setSaveMode(state.save_mode);
@@ -163,19 +188,18 @@ export default function SettingsView({
     );
   }, [state.types]);
 
-  useEffect(() => {
-    const selected = types.find((type) => type.id === selectedTypeId);
-    setTypeName(selected?.name ?? "");
-    setTypeIcon(selected?.icon ?? "✦");
-    setFieldDraft(selected ? emptyField(selected.id) : null);
-    if (!selected) {
-      setFields([]);
-      return;
-    }
-    let current = true;
+  useLayoutEffect(() => {
+    setTypeName(selectedType?.name ?? "");
+    setTypeIcon(selectedType?.icon ?? "✦");
+  }, [selectedType?.id, selectedType?.name, selectedType?.icon]);
+
+  useLayoutEffect(() => {
+    setFieldDraft(selectedType ? emptyField(selectedType.id) : null);
     setFields([]);
+    if (!selectedType) return;
+    let current = true;
     desktopApi()
-      ?.list_fields(selected.id)
+      ?.list_fields(selectedType.id)
       .then((items) => {
         if (current) setFields(items);
       })
@@ -185,16 +209,30 @@ export default function SettingsView({
     return () => {
       current = false;
     };
-  }, [selectedTypeId, types, onError]);
+  }, [selectedType?.id, onError]);
 
   if (!project) return null;
+
+  const confirmDiscard = async (message: string) => (await actionDialog({
+    title: translate(language, "是否丢弃修改？"),
+    message: translate(language, message),
+    confirmLabel: translate(language, "放弃修改"),
+    danger: true,
+  })) !== null;
+
+  const canSwitchType = () => !(hasTypeChanges || hasFieldChanges) ||
+    confirmDiscard("切换类型会丢弃当前类型和字段表单的修改。");
 
   const saveProject = async (event: FormEvent) => {
     event.preventDefault();
     try {
       setSaving(true);
       const next = await desktopApi()?.update_project(project);
-      if (next) onProjectUpdated(next);
+      if (next) {
+        // The bridge trims whitespace, even if the stored value is unchanged.
+        setProject(next.project);
+        onProjectUpdated(next);
+      }
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -202,16 +240,17 @@ export default function SettingsView({
     }
   };
 
-  const saveSaveSettings = async () => {
+  const savePolicy = async (event: FormEvent) => {
+    event.preventDefault();
     setSavingPolicy(true);
     try {
       const next = await desktopApi()?.update_save_settings(
         saveMode,
-        Math.max(1, saveInterval),
+        saveMode === "interval" && saveInterval !== "" ? saveInterval : state.save_interval,
       );
       if (next) {
         onProjectUpdated(next);
-        setSaveNotice((current) => current + 1);
+        onSaved();
       }
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
@@ -222,15 +261,16 @@ export default function SettingsView({
 
   const saveType = async (event: FormEvent) => {
     event.preventDefault();
-    const selected = types.find((type) => type.id === selectedTypeId);
-    if (!selected) return;
+    if (!selectedType) return;
     try {
       const updated = await desktopApi()?.update_type(
-        selected.id,
+        selectedType.id,
         typeName,
         typeIcon,
       );
       if (updated) {
+        setTypeName(updated.name);
+        setTypeIcon(updated.icon);
         setTypes((current) =>
           current.map((type) => (type.id === updated.id ? updated : type)),
         );
@@ -243,6 +283,7 @@ export default function SettingsView({
 
   const createType = async (event: FormEvent) => {
     event.preventDefault();
+    if (!(await canSwitchType())) return;
     try {
       const created = await desktopApi()?.create_type(newTypeName, newTypeIcon);
       if (created) {
@@ -261,7 +302,9 @@ export default function SettingsView({
       type.is_builtin ||
       (await actionDialog({
         title: translate(language, "删除类型"),
-        message: `${translate(language, "删除类型确认前缀")}${displayTypeName(language, type)}${translate(language, "删除类型确认后缀")}`,
+        message: language === "en"
+          ? `Delete “${displayTypeName(language, type)}” and its field definitions?`
+          : `确定删除类型「${type.name}」及其字段定义吗？`,
         confirmLabel: translate(language, "删除"),
         danger: true,
       })) === null
@@ -271,7 +314,7 @@ export default function SettingsView({
       await desktopApi()?.delete_type(type.id);
       const next = types.filter((item) => item.id !== type.id);
       setTypes(next);
-      setSelectedTypeId(next[0]?.id ?? "");
+      if (selectedTypeId === type.id) setSelectedTypeId(next[0]?.id ?? "");
       await onChanged();
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
@@ -290,7 +333,10 @@ export default function SettingsView({
     }
   };
 
-  const editField = (field?: FieldDefinition) => {
+  const editField = async (field?: FieldDefinition) => {
+    if (hasFieldChanges && !(await confirmDiscard("切换字段会丢弃当前字段表单的修改。"))) return;
+    fieldEditor.current?.scrollIntoView({ behavior: motionEnabled ? "smooth" : "instant", block: "start" });
+    fieldEditor.current?.querySelector<HTMLInputElement>("input:enabled")?.focus({ preventScroll: true });
     setFieldDraft(
       field
         ? {
@@ -335,7 +381,9 @@ export default function SettingsView({
     if (
       (await actionDialog({
         title: translate(language, "删除字段"),
-        message: `${translate(language, "删除字段确认前缀")}${displayFieldName(language, field)}${translate(language, "删除字段确认后缀")}`,
+        message: language === "en"
+          ? `Delete “${displayFieldName(language, field)}” and all its saved values?`
+          : `确定删除字段「${field.name}」及所有词条中保存的对应值吗？`,
         confirmLabel: translate(language, "删除"),
         danger: true,
       })) === null
@@ -352,49 +400,60 @@ export default function SettingsView({
     }
   };
 
+  const renderTypeChoice = (type: EntityType) => {
+    const Icon = getTypeIcon(type.icon);
+    const name = displayTypeName(language, type);
+    return (
+      <button
+        key={type.id}
+        type="button"
+        className="taxonomy-choice"
+        aria-pressed={selectedTypeId === type.id}
+        title={name}
+        onClick={async () => {
+          if (type.id !== selectedTypeId && await canSwitchType()) setSelectedTypeId(type.id);
+        }}
+      >
+        <span aria-hidden="true">{Icon ? <Icon size={15} /> : type.icon}</span>
+        <strong>{name}</strong>
+        {!type.hidden && <small>{translate(language, type.is_builtin ? "内置" : "自定义")}</small>}
+      </button>
+    );
+  };
+
   return (
     <div className="settings-page">
-      <header className="view-header">
-        <div>
-          <span className="section-kicker">{translate(language, "资料库管理")}</span>
+      <header className="toolbar">
+        <Glass className="optical-surface optical-toolbar" aria-hidden="true" />
+        <div className="breadcrumb">
+          <SidebarToggle language={language} open={sidebarOpen} onToggle={onToggleSidebar} />
           <h1>{translate(language, "设置")}</h1>
         </div>
         <nav className="settings-tabs" aria-label={translate(language, "设置分类")}>
           <button
-            className={tab === "library" ? "active" : ""}
+            aria-pressed={tab === "library"}
             onClick={() => setTab("library")}
           >
             <FileCog size={14} />
             {translate(language, "资料库")}
           </button>
           <button
-            className={tab === "types" ? "active" : ""}
+            aria-pressed={tab === "types"}
             onClick={() => setTab("types")}
           >
-            <ChevronDown size={14} />
+            <ListTree size={14} />
             {translate(language, "类型与字段")}
           </button>
         </nav>
       </header>
 
-      <AnimatePresence mode="wait" initial={false}>
-      <motion.div
-        key={tab}
-        className="settings-tab-content"
-        {...glassFade}
-        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      >
+      <AnimatePresence initial={false} mode="wait">
+      <ViewFade key={tab} className="settings-tab-content" animation={sectionFade} motionEnabled={motionEnabled}>
       {tab === "library" ? (
-        <form
-          className="settings-form"
-          onSubmit={(event) => void saveProject(event)}
-        >
-          <section className="settings-section">
+        <div className="settings-form">
+          <form className="settings-section" onSubmit={(event) => void saveProject(event)}>
             <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">{translate(language, "当前项目")}</span>
-                <h2>{translate(language, "资料库信息")}</h2>
-              </div>
+              <h2>{translate(language, "资料库信息")}</h2>
               <button
                 type="button"
                 className="path-label"
@@ -402,15 +461,16 @@ export default function SettingsView({
                 title={project.path}
                 onClick={() => void desktopApi()?.reveal_project_file().catch((reason: Error) => onError(reason.message))}
               >
-                {project.path}
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>{project.path}</span>
               </button>
             </div>
             <fieldset
               className="settings-field-grid"
               disabled={!state.writable || saving}
             >
-              <label>
-                {translate(language, "资料库名称")}
+              <label className="settings-row">
+                <span className="settings-label">{translate(language, "资料库名称")}</span>
                 <input
                   value={project.name}
                   onChange={(event) =>
@@ -419,8 +479,8 @@ export default function SettingsView({
                   required
                 />
               </label>
-              <label>
-                {translate(language, "纪年法")}
+              <label className="settings-row">
+                <span className="settings-label">{translate(language, "纪年法")}</span>
                 <input
                   value={project.era_name}
                   onChange={(event) =>
@@ -429,8 +489,8 @@ export default function SettingsView({
                   required
                 />
               </label>
-              <label>
-                {translate(language, "作者")}
+              <label className="settings-row">
+                <span className="settings-label">{translate(language, "作者")}</span>
                 <input
                   value={project.author}
                   onChange={(event) =>
@@ -438,8 +498,8 @@ export default function SettingsView({
                   }
                 />
               </label>
-              <label className="span-all">
-                {translate(language, "说明")}
+              <label className="settings-row">
+                <span className="settings-label">{translate(language, "说明")}</span>
                 <textarea
                   rows={4}
                   value={project.description}
@@ -459,134 +519,121 @@ export default function SettingsView({
                 {translate(language, saving ? "正在保存" : "保存资料库设置")}
               </button>
             </div>
-          </section>
-          <section className="settings-section language-section">
-            <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">Language</span>
-                <h2>{language === "en" ? "Language" : "语言设置"}</h2>
+          </form>
+          <section className="settings-section">
+            <div className="settings-row">
+              <h2 className="settings-label">{language === "en" ? "Language" : "语言设置"}</h2>
+              <div className="settings-control language-options" role="group"
+                aria-label={language === "en" ? "Language" : "语言设置"}>
+                {([["zh", "中文"], ["en", "English"]] as const).map(([value, label]) => (
+                  <button type="button" key={value}
+                    aria-pressed={language === value}
+                    onClick={() => onLanguageChange(value)}
+                  >
+                    <span lang={value}>{label}</span>
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="save-mode-options language-options" role="group"
-              aria-label={language === "en" ? "Language" : "语言设置"}>
-              {([["zh", "中文"], ["en", "English"]] as const).map(([value, label]) => (
-                <button type="button" key={value}
-                  className={`save-mode-option ${language === value ? "selected" : ""}`}
-                  aria-pressed={language === value}
-                  onClick={() => onLanguageChange(value)}
-                >
-                  <span className="save-mode-radio" aria-hidden="true">
-                    {language === value && <Check size={10} strokeWidth={3} />}
-                  </span>
-                  <span><strong lang={value}>{label}</strong></span>
-                </button>
-              ))}
-            </div>
           </section>
-          <section className="settings-section save-settings-section">
+          <form className="settings-section" onSubmit={(event) => void savePolicy(event)}>
             <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">{translate(language, "保存机制")}</span>
-                <h2>{translate(language, "编辑保存策略")}</h2>
-              </div>
+              <h2>{translate(language, "编辑保存策略")}</h2>
               <Clock3 size={18} />
             </div>
-            <div className="save-mode-options" role="radiogroup" aria-label={translate(language, "保存机制")}>
+            <div role="radiogroup" aria-label={translate(language, "保存机制")}>
               {([
                 ["manual", translate(language, "手动保存"), translate(language, "仅在点击保存或按 Ctrl+S 时写入资料库")],
                 ["interval", translate(language, "定时自动保存"), translate(language, "按设定的分钟间隔保存未提交修改")],
                 ["realtime", translate(language, "实时自动保存"), translate(language, "编辑后短暂等待并同步到资料库")],
               ] as const).map(([mode, label, description]) => (
-                <button
-                  type="button"
-                  key={mode}
-                  className={`save-mode-option ${saveMode === mode ? "selected" : ""}`}
-                  role="radio"
-                  aria-checked={saveMode === mode}
-                  disabled={!state.writable}
-                  onClick={() => setSaveMode(mode)}
-                >
-                  <span className="save-mode-radio" />
-                  <span>
+                <label key={mode} className="settings-row save-mode-option">
+                  <span className="settings-label">
                     <strong>{label}</strong>
                     <small>{description}</small>
                   </span>
-                </button>
+                  <input
+                    type="radio"
+                    name="save-mode"
+                    className="save-mode-radio"
+                    checked={saveMode === mode}
+                    disabled={!state.writable || savingPolicy}
+                    onChange={() => setSaveMode(mode)}
+                  />
+                </label>
               ))}
             </div>
             <AnimatePresence initial={false}>
               {saveMode === "interval" && (
-                <motion.div
-                  key="save-interval"
-                  className="save-interval-region"
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: "auto", opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                >
-                  <label className="save-interval-field">
-                    {translate(language, "自动保存间隔（分钟）")}
+                <SettingReveal motionEnabled={motionEnabled}>
+                  <label className="settings-row">
+                    <span className="settings-label">{translate(language, "自动保存间隔（分钟）")}</span>
                     <input
                       type="number"
+                      className="tabular-nums"
                       min={1}
                       max={1440}
                       step={1}
+                      required
                       value={saveInterval}
-                      disabled={!state.writable}
+                      disabled={!state.writable || savingPolicy}
                       onChange={(event) =>
-                        setSaveInterval(Math.max(1, Number(event.target.value) || 1))
+                        setSaveInterval(event.target.value === "" ? "" : event.target.valueAsNumber)
                       }
                     />
                   </label>
-                </motion.div>
+                </SettingReveal>
               )}
             </AnimatePresence>
             <div className="settings-form-actions">
               <button
                 className="primary-button"
-                type="button"
+                type="submit"
+                formNoValidate={saveMode !== "interval"}
                 disabled={!state.writable || savingPolicy}
-                onClick={() => void saveSaveSettings()}
               >
                 <Save size={14} />
                 {translate(language, "保存")}
               </button>
             </div>
-          </section>
+          </form>
           <section className="settings-section timeline-display-settings">
-            <div className="settings-section-title"><h2>{translate(language, "时间线默认展示方案")}</h2></div>
-            <TimelineModeControl mode={timelineMode} onChange={onTimelineModeChange} language={language}
-              label={translate(language, "时间线默认展示方案")} />
+            <div className="settings-row">
+              <h2 className="settings-label">{translate(language, "时间线默认展示方案")}</h2>
+              <div className="settings-control">
+                <TimelineModeControl mode={timelineMode} onChange={onTimelineModeChange} language={language}
+                  label={translate(language, "时间线默认展示方案")} />
+              </div>
+            </div>
             <TimelineEraPreferences path={project.path} language={language} />
           </section>
-          <section className="settings-section visual-settings">
-            <div className="settings-section-title"><h2>{translate(language, "视觉动效与性能")}</h2></div>
-            <label>
-              <span>{translate(language, "背景粒子")}</span>
-              <input type="checkbox" checked={particlesEnabled}
-                onChange={(event) => onParticlesChange(event.target.checked)} />
+          <section className="settings-section motion-preferences" aria-label={translate(language, "界面动效")}>
+            <label className="settings-row motion-preference">
+              <strong className="settings-label">{translate(language, "界面动效")}</strong>
+              <input type="checkbox" role="switch" name="all" checked={settings.all}
+                onChange={(event) => change("all", event.target.checked)} />
             </label>
-            <label>
-              <span>{translate(language, "界面过渡动画")}</span>
-              <input type="checkbox" checked={transitionsEnabled}
-                onChange={(event) => onTransitionsChange(event.target.checked)} />
-            </label>
+            {motionOptions.map(([option, label]) => (
+              <label key={option} className="settings-row motion-preference">
+                <span className="settings-label">{translate(language, label)}</span>
+                <input type="checkbox" role="switch" name={option} disabled={!settings.all}
+                  checked={settings[option]} onChange={event => change(option, event.target.checked)} />
+              </label>
+            ))}
+            {reduced && <p className="settings-description">{translate(language, "系统已开启减少动态效果，当前暂停播放动效。")}</p>}
           </section>
-          <section className="settings-section preference-section">
+          <section className="settings-section">
             <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">{translate(language, "访问状态")}</span>
-                <h2>
-                  {translate(language, state.read_only
-                    ? "当前状态：只读锁定模式"
-                    : state.writable
-                      ? "当前状态：正常可编辑（读写模式）"
-                      : "当前状态：资料库不可写")}
-                </h2>
-              </div>
+              <h2>
+                {translate(language, state.read_only
+                  ? "当前状态：只读锁定模式"
+                  : state.writable
+                    ? "当前状态：正常可编辑（读写模式）"
+                    : "当前状态：资料库不可写")}
+              </h2>
               <ShieldCheck size={18} />
             </div>
-            <p>
+            <p className="settings-description">
               {translate(language, state.read_only
                 ? "正文、属性和关联均已锁定，关闭只读模式后可继续编辑。"
                 : state.writable
@@ -594,91 +641,63 @@ export default function SettingsView({
                   : "当前资料库权限不允许写入，设置和词条内容无法保存。")}
             </p>
           </section>
-          <section className="settings-section feedback-section">
+          <section className="settings-section">
             <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">{translate(language, "反馈与开源")}</span>
-                <h2>{translate(language, "参与 Aethercod")}</h2>
-              </div>
+              <h2>{translate(language, "参与 Aethercod")}</h2>
               <Github size={18} />
             </div>
-            <p>{translate(language, "欢迎提交问题反馈、功能建议或代码贡献。")}</p>
-            <a
-              className="secondary-button github-button"
-              href="https://github.com/HanaWind/aethercod"
-              target="_blank"
-              rel="noreferrer"
-              onClick={(event) => {
-                const api = desktopApi();
-                if (!api) return;
-                event.preventDefault();
-                void api
-                  .open_external_url("https://github.com/HanaWind/aethercod")
-                  .catch((reason: Error) => onError(reason.message));
-              }}
-            >
-              <ExternalLink size={14} />
-              {translate(language, "项目 GitHub")}
-            </a>
+            <div className="settings-row">
+              <p className="settings-label settings-description">{translate(language, "欢迎提交问题反馈、功能建议或代码贡献。")}</p>
+              <a
+                className="settings-control secondary-button github-button"
+                href="https://github.com/HanaWind/aethercod"
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => {
+                  const api = desktopApi();
+                  if (!api) return;
+                  event.preventDefault();
+                  void api
+                    .open_external_url("https://github.com/HanaWind/aethercod")
+                    .catch((reason: Error) => onError(reason.message));
+                }}
+              >
+                <ExternalLink size={14} />
+                {translate(language, "项目 GitHub")}
+              </a>
+            </div>
           </section>
-        </form>
+        </div>
       ) : (
         <div className="taxonomy-settings">
-          <aside className="taxonomy-list">
+          <aside className="taxonomy-list settings-section">
             <div className="settings-section-title">
-              <div>
-                <span className="section-kicker">{translate(language, "词条结构")}</span>
-                <h2>{translate(language, "类型")}</h2>
-              </div>
+              <h2>{translate(language, "类型")}</h2>
             </div>
-            {types.filter((type) => !type.hidden).map((type) => (
-              <button
-                className={`taxonomy-choice ${selectedTypeId === type.id ? "selected" : ""}`}
-                key={type.id}
-                onClick={() => setSelectedTypeId(type.id)}
-              >
-                <span>
-                  {(() => {
-                    const Icon = getTypeIcon(type.icon);
-                    return Icon ? <Icon size={15} /> : type.icon;
-                  })()}
-                </span>
-                <strong>{displayTypeName(language, type)}</strong>
-                <small>{translate(language, type.is_builtin ? "内置" : "自定义")}</small>
-              </button>
-            ))}
-            {types.some((type) => type.hidden) && (
-              <section className="hidden-types-section">
-                <div className="hidden-types-heading">
-                  <span>{translate(language, "已隐藏的词条类型")}</span>
-                  <span>{types.filter((type) => type.hidden).length}</span>
-                </div>
-                {types.filter((type) => type.hidden).map((type) => (
-                  <div className="hidden-type-row" key={type.id}>
-                    <button
-                      className={`taxonomy-choice ${selectedTypeId === type.id ? "selected" : ""}`}
-                      onClick={() => setSelectedTypeId(type.id)}
-                    >
-                      <span>
-                        {(() => {
-                          const Icon = getTypeIcon(type.icon);
-                          return Icon ? <Icon size={15} /> : type.icon;
-                        })()}
-                      </span>
-                      <strong>{displayTypeName(language, type)}</strong>
-                    </button>
-                    <button
-                      className="icon-button compact"
-                      title={`${translate(language, "恢复显示")} ${displayTypeName(language, type)}`}
-                      disabled={!state.writable}
-                      onClick={() => void toggleTypeHidden(type)}
-                    >
-                      <Eye size={14} />
-                    </button>
+            <div className="taxonomy-options">
+              {visibleTypes.map(renderTypeChoice)}
+              {hiddenTypes.length > 0 && (
+                <section className="hidden-types-section">
+                  <div className="hidden-types-heading">
+                    <span>{translate(language, "已隐藏的词条类型")}</span>
+                    <span className="tabular-nums">{hiddenTypes.length}</span>
                   </div>
-                ))}
-              </section>
-            )}
+                  {hiddenTypes.map((type) => (
+                    <div className="hidden-type-row" key={type.id}>
+                      {renderTypeChoice(type)}
+                      <button
+                        className="icon-button compact"
+                        title={`${translate(language, "恢复显示")} ${displayTypeName(language, type)}`}
+                        disabled={!state.writable}
+                        onClick={() => void toggleTypeHidden(type)}
+                      >
+                        <Eye size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </section>
+              )}
+            </div>
             <form
               className="add-type-form"
               onSubmit={(event) => void createType(event)}
@@ -706,85 +725,60 @@ export default function SettingsView({
               </button>
             </form>
           </aside>
-          <section className="fields-settings">
-            {types.find((type) => type.id === selectedTypeId) && (
+          <section className="fields-settings" key={selectedTypeId}>
+            {selectedType && (
               <>
                 <form
-                  className="type-settings-form"
+                  className="settings-section"
                   onSubmit={(event) => void saveType(event)}
                 >
                   <div className="settings-section-title">
-                    <div>
-                      <span className="section-kicker">{translate(language, "类型配置")}</span>
-                      <h2>
-                        {selectedType && displayTypeName(language, selectedType)}
-                      </h2>
-                    </div>
+                    <h2>{displayTypeName(language, selectedType)}</h2>
                     <div className="type-header-actions">
                       <button
                         type="button"
                         className="icon-button"
-                        title={
-                          types.find((type) => type.id === selectedTypeId)?.hidden
-                            ? translate(language, "恢复显示类型")
-                            : translate(language, "隐藏类型")
-                        }
+                        title={translate(language, selectedType.hidden ? "恢复显示类型" : "隐藏类型")}
                         disabled={!state.writable}
-                        onClick={() => {
-                          const selected = types.find(
-                            (type) => type.id === selectedTypeId,
-                          );
-                          if (selected) void toggleTypeHidden(selected);
-                        }}
+                        onClick={() => void toggleTypeHidden(selectedType)}
                       >
-                        {types.find((type) => type.id === selectedTypeId)?.hidden ? (
-                          <Eye size={15} />
-                        ) : (
-                          <EyeOff size={15} />
-                        )}
+                        {selectedType.hidden ? <Eye size={15} /> : <EyeOff size={15} />}
                       </button>
-                      {!types.find((type) => type.id === selectedTypeId)
-                        ?.is_builtin && (
-                      <button
-                        type="button"
-                        className="icon-button"
-                        title={translate(language, "删除类型")}
-                        disabled={!state.writable}
-                        onClick={() =>
-                          void deleteType(
-                            types.find((type) => type.id === selectedTypeId)!,
-                          )
-                        }
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
+                      {!selectedType.is_builtin && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          title={translate(language, "删除类型")}
+                          disabled={!state.writable}
+                          onClick={() => void deleteType(selectedType)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div className="type-edit-row">
-                    <label>
-                      {translate(language, "名称")}
+                  <div>
+                    <label className="settings-row">
+                      <span className="settings-label">{translate(language, "名称")}</span>
                       <input
-                        value={typeName}
-                        disabled={
-                          !state.writable ||
-                          Boolean(
-                            types.find((type) => type.id === selectedTypeId)
-                              ?.is_builtin,
-                          )
-                        }
+                        value={selectedType.is_builtin ? displayTypeName(language, selectedType) : typeName}
+                        disabled={!state.writable || selectedType.is_builtin}
                         onChange={(event) => setTypeName(event.target.value)}
                       />
                     </label>
-                    <label className="type-icon-field">
-                      {translate(language, "图标")}
-                      <TypeIconPicker
-                        value={typeIcon}
-                        language={language}
-                        onChange={setTypeIcon}
-                        disabled={!state.writable}
-                      />
-                    </label>
+                    <div className="settings-row">
+                      <span className="settings-label">{translate(language, "图标")}</span>
+                      <div className="settings-control">
+                        <TypeIconPicker
+                          value={typeIcon}
+                          language={language}
+                          onChange={setTypeIcon}
+                          disabled={!state.writable}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="settings-form-actions">
                     <button
                       className="secondary-button"
                       disabled={!state.writable}
@@ -793,46 +787,47 @@ export default function SettingsView({
                     </button>
                   </div>
                 </form>
-                <div className="settings-section-title field-list-heading">
-                  <div>
-                    <span className="section-kicker">{translate(language, "动态 EAV 字段")}</span>
+                <section className="settings-section">
+                  <div className="settings-section-title">
                     <h2>
                       {translate(language, "自定义字段")}{" "}
-                      <span className="heading-count">{fields.length}</span>
+                      <span className="heading-count tabular-nums">{fields.length}</span>
                     </h2>
                   </div>
-                </div>
-                <div className="field-definitions-list">
-                  {fields.map((field) => (
-                    <div className="field-definition-row" key={field.id}>
-                      <button onClick={() => editField(field)}>
-                        <strong>{displayFieldName(language, field)}</strong>
-                        <span>{field.field_type}</span>
-                        {field.required && <small>{translate(language, "必填")}</small>}
-                      </button>
-                      <button
-                        className="icon-button compact"
-                        title={`${translate(language, "删除")} ${displayFieldName(language, field)}`}
-                        disabled={!state.writable || field.protected}
-                        onClick={() => void deleteField(field)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                  <div className="field-definitions-list">
+                    {fields.map((field) => (
+                      <div className="field-definition-row" key={field.id}>
+                        <button
+                          title={displayFieldName(language, field)}
+                          aria-pressed={fieldDraft?.id === field.id}
+                          onClick={() => editField(field)}
+                        >
+                          <strong>{displayFieldName(language, field)}</strong>
+                          <span>{fieldTypeLabel(language, field.field_type)}</span>
+                          {field.required && <small>{translate(language, "必填")}</small>}
+                        </button>
+                        <button
+                          className="icon-button compact"
+                          title={`${translate(language, "删除")} ${displayFieldName(language, field)}`}
+                          disabled={!state.writable || field.protected}
+                          onClick={() => void deleteField(field)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
                 {fieldDraft && (
                   <form
-                    className="field-editor-form"
+                    ref={fieldEditor}
+                    className="settings-section"
                     onSubmit={(event) => void saveField(event)}
                   >
                     <div className="settings-section-title">
-                      <div>
-                        <span className="section-kicker">
-                          {translate(language, fieldDraft.id ? "编辑定义" : "新建定义")}
-                        </span>
-                        <h2>{fieldDraft.id ? (savedField ? displayFieldName(language, savedField) : fieldDraft.name) : translate(language, "添加字段")}</h2>
-                      </div>
+                      <h2 key={fieldDraft.id}>
+                        {savedField ? displayFieldName(language, savedField) : translate(language, fieldDraft.id ? "编辑定义" : "添加字段")}
+                      </h2>
                       <button
                         type="button"
                         className="icon-button compact"
@@ -842,9 +837,9 @@ export default function SettingsView({
                         <CirclePlus size={15} />
                       </button>
                     </div>
-                    <div className="field-editor-grid">
-                      <label>
-                        {translate(language, "字段名称")}
+                    <div>
+                      <label className="settings-row">
+                        <span className="settings-label">{translate(language, "字段名称")}</span>
                         <input
                           value={fieldDraft.name}
                           onChange={(event) =>
@@ -857,22 +852,25 @@ export default function SettingsView({
                           disabled={!state.writable}
                         />
                       </label>
-                      <label>
-                        {translate(language, "数据类型")}
-                        <Dropdown
-                          label={translate(language, "数据类型")}
-                          value={fieldDraft.field_type}
-                          options={[
-                            ...new Set([...FIELD_TYPES, fieldDraft.field_type]),
-                          ].map((value) => ({ value, label: value }))}
-                          onChange={(field_type) =>
-                            setFieldDraft({ ...fieldDraft, field_type })
-                          }
-                          disabled={!state.writable}
-                        />
-                      </label>
-                      <label className="span-all">
-                        {translate(language, "说明")}
+                      <div className="settings-row">
+                        <span className="settings-label">{translate(language, "数据类型")}</span>
+                        <div className="settings-control">
+                          <Dropdown
+                            label={translate(language, "数据类型")}
+                            value={fieldDraft.field_type}
+                            options={[
+                              ...new Set([...Object.keys(FIELD_TYPES), fieldDraft.field_type]),
+                            ].map((value) => ({ value, label: fieldTypeLabel(language, value) }))}
+                            revealMotion={active.menus}
+                            onChange={(field_type) =>
+                              setFieldDraft({ ...fieldDraft, field_type })
+                            }
+                            disabled={!state.writable}
+                          />
+                        </div>
+                      </div>
+                      <label className="settings-row">
+                        <span className="settings-label">{translate(language, "说明")}</span>
                         <input
                           value={fieldDraft.description}
                           onChange={(event) =>
@@ -884,27 +882,26 @@ export default function SettingsView({
                           disabled={!state.writable}
                         />
                       </label>
-                      {["choice", "select", "multiselect"].includes(
-                        fieldDraft.field_type,
-                      ) && (
-                        <label className="span-all">
-                          {translate(language, "选项")}
-                          <input
-                            value={fieldDraft.options}
-                            onChange={(event) =>
-                              setFieldDraft({
-                                ...fieldDraft,
-                                options: event.target.value,
-                              })
-                            }
-                            placeholder={translate(language, "用逗号分隔选项")}
-                            disabled={!state.writable}
-                          />
-                        </label>
-                      )}
-                      <label className="required-setting">
+                      <AnimatePresence initial={false}>
+                        {["choice", "select", "multiselect"].includes(fieldDraft.field_type) && (
+                          <SettingReveal motionEnabled={motionEnabled}>
+                            <label className="settings-row">
+                              <span className="settings-label">{translate(language, "选项")}</span>
+                              <input
+                                value={fieldDraft.options}
+                                onChange={(event) => setFieldDraft({ ...fieldDraft, options: event.target.value })}
+                                placeholder={translate(language, "用逗号分隔选项")}
+                                disabled={!state.writable}
+                              />
+                            </label>
+                          </SettingReveal>
+                        )}
+                      </AnimatePresence>
+                      <label className="settings-row">
+                        <span className="settings-label">{translate(language, "必填字段")}</span>
                         <input
                           type="checkbox"
+                          role="switch"
                           checked={fieldDraft.required}
                           onChange={(event) =>
                             setFieldDraft({
@@ -914,7 +911,6 @@ export default function SettingsView({
                           }
                           disabled={!state.writable}
                         />
-                        {translate(language, "必填字段")}
                       </label>
                     </div>
                     <div className="settings-form-actions">
@@ -933,33 +929,7 @@ export default function SettingsView({
           </section>
         </div>
       )}
-      </motion.div>
-      </AnimatePresence>
-      <AnimatePresence>
-        {saveNotice > 0 && (
-          <motion.div
-            key={saveNotice}
-            role="status"
-            className="settings-save-toast glass-menu"
-            {...glassSlide(18)}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-              <motion.path
-                d="m5 12 4 4L19 6"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 0.32, ease: "easeOut" }}
-              />
-            </svg>
-            {language === "en" ? "Save behavior updated" : "保存机制已更新"}
-          </motion.div>
-        )}
+      </ViewFade>
       </AnimatePresence>
     </div>
   );
